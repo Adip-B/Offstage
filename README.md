@@ -144,6 +144,7 @@ Restoring moves the app back to where it came from and registers it again. The a
 
 ```
 Offstage/
+├── LICENSE
 ├── README.md
 ├── scripts/
 │   └── sign.sh                    signs the built app with your own certificate
@@ -177,3 +178,7 @@ Offstage/
 ```
 
 Run the tests with `cargo test` in `src-tauri`. They use temporary folders and never touch your apps.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
