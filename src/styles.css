@@ -324,6 +324,7 @@ main::-webkit-scrollbar-thumb {
 .switch,
 .sheet,
 .form-actions,
+#moves,
 #schedules li,
 dialog form {
   position: relative;
@@ -1005,6 +1006,85 @@ footer {
   color: var(--ink-soft);
 }
 
+/* Takes the place of the footer while apps are being moved: a blank ticket that gets printed. */
+
+#moves {
+  display: flex;
+  flex: none;
+  height: 52px;
+  margin: 4px 12px 14px;
+}
+
+#moves[hidden] {
+  display: none;
+}
+
+#moves .card {
+  width: 248px;
+  padding: 8px 12px 0 16px;
+}
+
+#moves .name {
+  overflow: hidden;
+  font: 700 16px/18px "Helvetica Neue", Helvetica, sans-serif;
+  letter-spacing: -0.03em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#moves .note {
+  margin-top: 3px;
+  font-size: 11.5px;
+}
+
+#moves .stub {
+  width: 68px;
+  font: 700 13px/52px "Helvetica Neue", Helvetica, sans-serif;
+  letter-spacing: -0.01em;
+  text-align: center;
+}
+
+#moves .blank {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  display: flex;
+}
+
+/* Reaches past the ticket, so that nothing is missing from a stub that has come off. */
+#moves .print {
+  --length: 330px;
+  --at: calc(var(--done) * var(--length) - var(--length));
+
+  position: absolute;
+  z-index: -1;
+  inset: -4px;
+  padding: 4px;
+  /* Perforated at both ends, like a strip of tickets that is being fed through. */
+  mask-image:
+    radial-gradient(circle at 0 50%, transparent 1.9px, #000 2.3px),
+    radial-gradient(circle at 100% 50%, transparent 1.9px, #000 2.3px);
+  mask-composite: intersect;
+  mask-position: var(--at) 0;
+  mask-repeat: repeat-y;
+  mask-size: var(--length) 6px;
+}
+
+#moves .print > div {
+  position: relative;
+  display: flex;
+  height: 52px;
+}
+
+#moves .unsure {
+  --length: 110px;
+  --at: 0;
+}
+
+#moves.arrived .stub {
+  transform: translate(2px, -0.5px) rotate(2.5deg);
+}
+
 #undo {
   display: flex;
   align-items: center;
@@ -1533,6 +1613,29 @@ body:has(#about[open]) #backstage > * {
   .feature .stub,
   [role="switch"]::before {
     transition: transform 120ms ease-out;
+  }
+
+  #moves .print {
+    transition: mask-position 420ms cubic-bezier(0.3, 0, 0.3, 1);
+  }
+
+  /* It comes off once the printing is done. */
+  #moves.arrived .stub {
+    transition: transform 260ms 400ms cubic-bezier(0.2, 0.9, 0.25, 1.6);
+  }
+
+  /* Nobody knows how long an app takes to quit, so the print only runs back and forth. */
+  #moves .unsure {
+    animation: feed 1.1s ease-in-out infinite alternate;
+  }
+
+  @keyframes feed {
+    from {
+      mask-position: -40px 0;
+    }
+    to {
+      mask-position: 254px 0;
+    }
   }
 
   /* Changing tabs folds the card over along the perforation. */

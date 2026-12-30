@@ -4,6 +4,8 @@ A menu bar app that keeps chosen apps out of Finder, Spotlight, Siri and the app
 
 Click the ticket in the menu bar. **Applications** is a departures board of the apps you can hide. **Offstage** holds a ticket for each one you have hidden. An open app has a green dot, and its stub is torn off.
 
+While an app is being moved, a ticket at the bottom of the popover gets printed from left to right. Wait to open the app until the stub says **Ready**. Apps that a schedule moves show up there too.
+
 If the menu bar has no room for the ticket, open Offstage again from Applications. The popover then opens under the middle of the menu bar.
 
 ## My Stage
@@ -146,6 +148,8 @@ Launching a hidden app puts it back into Launch Services while it is open. Offst
 
 Restoring moves the app back to where it came from and registers it again. The app has to be closed for that.
 
+Moving takes well under a second, even for large apps, because the app's files stay where they are on the disk. Waiting for an open app to quit can take longer.
+
 **If you ever stop using Offstage**, restore your apps first. If it is already gone, choose Go > Go to Folder in Finder, enter `~/.offstage.noindex`, and drag the apps back to Applications.
 
 ## What it doesn't do
@@ -174,6 +178,7 @@ Offstage/
 │   ├── panic.js                   its panic button, and the form for it
 │   ├── schedules.js               its schedules, and the form for them
 │   ├── picker.js                  the board in both forms for choosing apps
+│   ├── moves.js                   the ticket that shows how far apps have been moved
 │   ├── awake.js                   what Vorssaint is doing, in words
 │   ├── shortcut.js                names, recognises and records shortcuts
 │   ├── decoy.js                   the decoys

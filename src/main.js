@@ -16,6 +16,7 @@ import {
   wakeDecoy,
 } from "./decoy.js";
 import { setFlaps } from "./flaps.js";
+import { drawMoves, finishMoves, followMoves, hasMoves, movingAction } from "./moves.js";
 import { setUpMyStage, showSettings } from "./my-stage.js";
 import { panicForm, setUpPanic, showPanicButton } from "./panic.js";
 import { printTicket } from "./paper.js";
@@ -64,8 +65,11 @@ let concealed;
 let isOutdated;
 /** Goes up with every swap and every opening, so that only the latest one shows the window. */
 let presentations = 0;
-/** Which action each app is in the middle of, by path. */
+/** Which action the user started for each app, by path, until it is over. */
 const busy = new Map();
+
+/** What an app is in the middle of, whether the user or a schedule started it. */
+const doing = (app) => busy.get(app.path) ?? movingAction(app.path);
 
 async function refresh() {
   const [offstage, applications, active, panicProblem] = await Promise.all([
@@ -84,6 +88,19 @@ async function refresh() {
   reported = problem?.message;
 }
 
+/** Shows how far moves are, and which apps can be opened again. */
+async function showMoves(moves) {
+  const { hasJoined, hasLeft } = followMoves(moves);
+  if (hasJoined) render();
+  else if (!$("#moves").hidden) drawMoves();
+  if (!hasLeft) return;
+  // Only now, because the lists would still show an app where it was before.
+  await refresh();
+  const isStillThere = (path) => Object.values(apps).flat().some((app) => app.path === path);
+  finishMoves(isStillThere, render);
+  render();
+}
+
 function render() {
   // Closing the dialog returns focus to the button that opened it, so leave that button in place.
   if (dialog.open || isLocked) return;
@@ -94,7 +111,9 @@ function render() {
   for (const { element } of forms) element.hidden = element !== form?.element;
   $(".form-actions").hidden = !form;
   if (form) $("#save-form").setAttribute("form", form.element.id);
-  $("footer").hidden = Boolean(form);
+  $("#moves").hidden = Boolean(form) || !hasMoves();
+  $("footer").hidden = Boolean(form) || hasMoves();
+  if (!$("#moves").hidden) drawMoves();
   $(".search").hidden = !listsApps;
 
   const query = search.value.trim().toLocaleLowerCase();
@@ -145,7 +164,7 @@ const openForm = () => forms.find((form) => form.isOpen());
 function createRow(app, place) {
   const row = $(`#${activeTab}-row`).content.firstElementChild.cloneNode(true);
   row.dataset.path = app.path;
-  row.dataset.doing = busy.get(app.path) ?? "";
+  row.dataset.doing = doing(app) ?? "";
   row.style.setProperty("--place", place);
 
   row.title = app.original_path ?? app.path;
@@ -156,13 +175,13 @@ function createRow(app, place) {
   } else {
     const [name, action] = row.querySelectorAll(".flaps");
     setFlaps(name, app.name, 22);
-    setFlaps(action, busy.has(app.path) ? "Hiding" : "Hide", 6);
+    setFlaps(action, doing(app) ? "Hiding" : "Hide", 6);
   }
 
   for (const button of row.querySelectorAll("button")) {
     button.setAttribute("aria-label", `${ACTIONS[button.dataset.action].label} ${app.name}`);
     // Not `disabled`, which would drop keyboard focus.
-    if (busy.has(app.path)) button.setAttribute("aria-disabled", "true");
+    if (doing(app)) button.setAttribute("aria-disabled", "true");
   }
   return row;
 }
@@ -203,7 +222,7 @@ function selectTab(tab) {
 }
 
 async function run(action, app, mayQuit = false) {
-  if (busy.has(app.path)) return;
+  if (doing(app)) return;
   const { command, args } = ACTIONS[action];
   busy.set(app.path, action);
   showProblem(null);
@@ -449,6 +468,7 @@ window.addEventListener("blur", () => {
 });
 
 listen("apps-changed", refresh);
+listen("moves-changed", ({ payload }) => showMoves(payload));
 
 await Promise.all([loadConfig(), lookAtKeepAwake().catch(console.error)]);
 setUpMyStage(showProblem);
@@ -492,3 +512,4 @@ listen("schedule-state-changed", async () => {
 // In case it was opened before this was ready.
 present();
 refresh();
+invoke("repeat_moves");

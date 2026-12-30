@@ -462,6 +462,26 @@
         </button>
       </div>
 
+      <!-- Takes the place of the footer while apps are being moved. -->
+      <section id="moves" aria-label="Moving apps" hidden>
+        <div class="blank">
+          <div class="card" data-stock="cream" data-torn="right"><canvas></canvas></div>
+          <div class="stub" data-stock="cream" data-torn="left"><canvas></canvas></div>
+        </div>
+        <!-- More and more of the printed ticket covers the blank one. -->
+        <div class="print" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100">
+          <div>
+            <div class="card" data-stock="orange" data-torn="right"><canvas></canvas></div>
+            <div class="stub" data-stock="orange" data-torn="left"><canvas></canvas></div>
+          </div>
+        </div>
+        <div class="card" role="status">
+          <p class="name"></p>
+          <p class="note"></p>
+        </div>
+        <div class="stub"><span></span></div>
+      </section>
+
       <footer>
         <p class="status" role="status"></p>
         <p class="awake-note" hidden>

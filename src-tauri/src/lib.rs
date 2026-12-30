@@ -78,6 +78,8 @@ const APPS_CHANGED: &str = "apps-changed";
 const OPENED: &str = "opened";
 /// Tells the popover to put its decoy back up, if it has one.
 const LOCK_DECOY: &str = "lock-decoy";
+/// Tells the popover which apps are being moved, each time one gets a step further.
+const MOVES_CHANGED: &str = "moves-changed";
 /// Tells the popover that a schedule has begun, ended or moved an app.
 const SCHEDULES_CHANGED: &str = "schedule-state-changed";
 /// Tells the popover that the panic button was pressed, along with the settings since then.
@@ -223,7 +225,55 @@ impl From<SavedRecord> for Record {
 }
 
 /// Runs `lsregister` with these flags on an app bundle.
-type Registrar = fn(&[&str], &Path);
+type Registrar = fn(&str, &[PathBuf]);
+type Listener = Box<dyn Fn(&[Move]) + Send + Sync>;
+
+/// An app on its way into the vault or out of it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct Move {
+    name: String,
+    /// Where it comes from.
+    path: PathBuf,
+    is_hiding: bool,
+    step: Step,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Step {
+    /// Others go first.
+    Waiting,
+    Quitting,
+    /// Being taken out of Launch Services.
+    Leaving,
+    Moving,
+    /// Being put right in Launch Services where it is now.
+    Arriving,
+}
+
+/// Keeps an app on the list of moves until this is dropped, so that it leaves the list however the
+/// move ends.
+struct Moving<'a> {
+    stage: &'a Stage,
+    path: PathBuf,
+}
+
+impl Moving<'_> {
+    fn reach(&self, step: Step) {
+        self.stage.change_moves(|moves| {
+            for one in moves.iter_mut().filter(|one| one.path == self.path) {
+                one.step = step;
+            }
+        });
+    }
+}
+
+impl Drop for Moving<'_> {
+    fn drop(&mut self) {
+        self.stage
+            .change_moves(|moves| moves.retain(|one| one.path != self.path));
+    }
+}
 
 /// The folders apps are hidden from, and the vault they are hidden in.
 struct Stage {
@@ -232,6 +282,10 @@ struct Stage {
     vault: PathBuf,
     /// Held while the vault and its manifest change, so they always change together.
     changing: Mutex<()>,
+    /// The apps that are being moved. Never locked on the main thread.
+    moves: Mutex<Vec<Move>>,
+    /// Hears about every change to the moves.
+    on_moves: OnceLock<Listener>,
     /// Hidden apps that already have a thread waiting for them to quit.
     watched: Mutex<HashSet<String>>,
     system: Mutex<System>,
@@ -257,6 +311,8 @@ impl Stage {
             folders,
             vault,
             changing: Mutex::default(),
+            moves: Mutex::default(),
+            on_moves: OnceLock::new(),
             watched: Mutex::default(),
             system: Mutex::new(System::new().expect("macOS always has a process list")),
             lsregister,
@@ -340,6 +396,8 @@ impl Stage {
         if belongs_to_someone_else(path) {
             return Err(not_yours(path));
         }
+        // Kept until the end, so that the app stays on the list between quitting and moving.
+        let mut _quitting = None;
         if self.is_running(path) {
             if !may_quit {
                 return Err(Failure {
@@ -347,12 +405,14 @@ impl Stage {
                     ..format!("{name} is open.").into()
                 });
             }
+            _quitting = Some(self.start_move(path, true, Step::Quitting));
             self.quit_and_wait(path, &name)?;
         }
 
         let _changing = self.changing.lock().unwrap();
         // Again, because the user and a schedule may both have been about to hide it.
         is_free()?;
+        let moving = self.start_move(path, true, Step::Leaving);
         fs::create_dir_all(&self.vault)
             .map_err(|error| format!("{} can't be created: {error}", self.vault.display()))?;
         let mut manifest = self.manifest()?;
@@ -368,12 +428,14 @@ impl Stage {
         // Unregistered on both sides of the move. Doing it only afterwards leaves records behind,
         // for the old path and for helper apps inside the bundle.
         self.unregister(path);
+        moving.reach(Step::Moving);
         if let Err(error) = fs::rename(path, &hidden) {
             self.register(path);
             manifest.remove(&name);
             self.save(&manifest)?;
             return Err(explain(error, path));
         }
+        moving.reach(Step::Arriving);
         self.unregister(&hidden);
         Ok(())
     }
@@ -405,11 +467,14 @@ impl Stage {
             )
             .into());
         }
+        let moving = self.start_move(&app.path, false, Step::Leaving);
         // Still registered if it only just quit and its watcher hasn't noticed yet.
         self.unregister(&app.path);
+        moving.reach(Step::Moving);
         fs::create_dir_all(folder)
             .and_then(|()| fs::rename(&app.path, &original))
             .map_err(|error| explain(error, &app.path))?;
+        moving.reach(Step::Arriving);
         self.register(&original);
         manifest.remove(name);
         self.save(&manifest)
@@ -501,7 +566,9 @@ impl Stage {
     fn hide_for(&self, claim: Claim) -> Hiding {
         let mut hiding = Hiding::default();
         // The rest are hidden already, or not on this Mac any more.
-        for path in claim.apps.iter().filter(|path| path.exists()) {
+        let visible: Vec<_> = claim.apps.iter().filter(|path| path.exists()).collect();
+        let _line = self.line_up(visible.iter().copied().cloned(), true);
+        for path in visible {
             match self.hide(path, false, Some(claim.id)) {
                 Ok(()) => hiding.moved = true,
                 Err(failure) if failure.needs_quit => hiding.waiting_for.push(name_of(path)),
@@ -515,6 +582,7 @@ impl Stage {
     /// quit it. Returns whether any app moved.
     fn bring_back(&self, claims: &[Claim]) -> bool {
         let mut moved = false;
+        let mut unclaimed = Vec::new();
         for (name, record) in self.manifest().unwrap_or_default() {
             let Some(id) = record.hidden_by_schedule else {
                 continue;
@@ -525,15 +593,57 @@ impl Stage {
             if takers.clone().any(|claim| claim.id == id) {
                 continue;
             }
-            let result = match takers.next() {
-                Some(taker) => self.hand_over(&name, &id, taker.id),
-                // What goes wrong here is tried again next time. Until then the app is still listed,
-                // and restoring it from there says what the trouble is.
-                None => self.restore(&name, Some(&id)),
-            };
-            moved |= result.is_ok();
+            match takers.next() {
+                Some(taker) => moved |= self.hand_over(&name, &id, taker.id).is_ok(),
+                None => unclaimed.push((name, id)),
+            }
+        }
+        let bundles = unclaimed
+            .iter()
+            .map(|(name, _)| self.vault.join(format!("{name}.app")));
+        let _line = self.line_up(bundles.filter(|bundle| bundle.exists()), false);
+        for (name, id) in &unclaimed {
+            // What goes wrong here is tried again next time. Until then the app is still listed, and
+            // restoring it from there says what the trouble is.
+            moved |= self.restore(name, Some(id)).is_ok();
         }
         moved
+    }
+
+    /// Puts apps that are about to move on the list together, so that they fill one loading bar
+    /// between them. Those that are open are left out, because they stay where they are.
+    fn line_up(&self, bundles: impl Iterator<Item = PathBuf>, is_hiding: bool) -> Vec<Moving<'_>> {
+        bundles
+            .filter(|bundle| !self.is_running(bundle))
+            .map(|bundle| self.start_move(&bundle, is_hiding, Step::Waiting))
+            .collect()
+    }
+
+    /// Puts an app on the list of moves, in place of what the list says about it now.
+    fn start_move(&self, bundle: &Path, is_hiding: bool, step: Step) -> Moving<'_> {
+        self.change_moves(|moves| {
+            moves.retain(|one| one.path != bundle);
+            moves.push(Move {
+                name: name_of(bundle),
+                path: bundle.to_owned(),
+                is_hiding,
+                step,
+            });
+        });
+        Moving {
+            stage: self,
+            path: bundle.to_owned(),
+        }
+    }
+
+    fn change_moves(&self, change: impl FnOnce(&mut Vec<Move>)) {
+        let mut moves = self.moves.lock().unwrap();
+        let before = moves.clone();
+        change(&mut moves);
+        // Still locked, so that nobody hears about the changes in the wrong order.
+        if let Some(tell) = self.on_moves.get().filter(|_| *moves != before) {
+            tell(&moves);
+        }
     }
 
     /// Gets apps out of sight at once, and asks them to quit so that they can be hidden for good. One
@@ -614,12 +724,14 @@ impl Stage {
     }
 
     fn register(&self, bundle: &Path) {
-        (self.lsregister)(&["-f"], bundle);
+        (self.lsregister)("-f", &[bundle.to_owned()]);
     }
 
-    /// `-R` reaches the helper apps inside the bundle, which are registered in their own right.
+    /// The helper apps inside the bundle are registered in their own right, so they are named too.
+    /// `-R` would find them as well, but it looks every single file up, which takes many seconds for
+    /// a large app.
     fn unregister(&self, bundle: &Path) {
-        (self.lsregister)(&["-R", "-u"], bundle);
+        (self.lsregister)("-u", &bundles_within(bundle));
     }
 
     fn hidden_app(&self, name: &str) -> Result<HiddenApp, Failure> {
@@ -745,6 +857,25 @@ fn find_bundles(folder: &Path, depth: usize) -> Vec<PathBuf> {
         .collect()
 }
 
+/// A bundle and every bundle inside it, of any kind.
+fn bundles_within(bundle: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![bundle.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let entries = fs::read_dir(&folder).into_iter().flatten().flatten();
+        // Symlinks lead to folders that are looked at anyway, or out of the bundle.
+        let subfolders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+        folders.extend(subfolders.map(|entry| entry.path()));
+        // Apps made for the iPhone have it at the top. In the rest it is in Contents, which isn't a
+        // bundle itself.
+        let is_flat = folder.join("Info.plist").exists() && !folder.ends_with("Contents");
+        if folder == bundle || is_flat || folder.join("Contents/Info.plist").exists() {
+            found.push(folder);
+        }
+    }
+    found
+}
+
 fn name_of(bundle: &Path) -> String {
     bundle
         .file_stem()
@@ -824,8 +955,8 @@ fn is_main_executable(exe: &Path, bundle: &Path) -> bool {
 }
 
 /// Best effort: `lsregister` reports failure even after doing what was asked.
-fn lsregister(flags: &[&str], bundle: &Path) {
-    let _ = Command::new(LSREGISTER).args(flags).arg(bundle).output();
+fn lsregister(flag: &str, bundles: &[PathBuf]) {
+    let _ = Command::new(LSREGISTER).arg(flag).args(bundles).output();
 }
 
 fn open(target: impl AsRef<OsStr>) -> Result<(), String> {
@@ -957,6 +1088,10 @@ fn hide_app(stage: State<Stage>, app_path: PathBuf, may_quit: bool) -> Result<()
 #[tauri::command(async)]
 fn launch_hidden_app(app: AppHandle, stage: State<Stage>, app_name: String) -> Result<(), Failure> {
     let hidden = stage.hidden_app(&app_name)?;
+    let is_moving = |one: &Move| one.path == hidden.path;
+    if stage.moves.lock().unwrap().iter().any(is_moving) {
+        return Err(format!("{app_name} is being moved. Open it once that is done.").into());
+    }
     open(&hidden.path).map_err(|error| format!("{app_name} couldn't be opened: {error}"))?;
     unregister_after_quit(&app, &app_name);
     Ok(())
@@ -965,6 +1100,17 @@ fn launch_hidden_app(app: AppHandle, stage: State<Stage>, app_name: String) -> R
 #[tauri::command(async)]
 fn restore_app(stage: State<Stage>, app_name: String) -> Result<(), Failure> {
     stage.restore(&app_name, None)
+}
+
+/// Tells the popover about the moves once more, because it can't have heard of any that began before
+/// it was listening.
+#[tauri::command(async)]
+fn repeat_moves(stage: State<Stage>) {
+    // Not returned, because an answer could arrive after news that is newer.
+    let moves = stage.moves.lock().unwrap();
+    if let Some(tell) = stage.on_moves.get() {
+        tell(&moves);
+    }
 }
 
 #[tauri::command(async)]
@@ -1574,6 +1720,7 @@ pub fn run() {
             hide_app,
             launch_hidden_app,
             restore_app,
+            repeat_moves,
             open_app_management_settings,
             get_stats,
             get_keep_awake,
@@ -1622,6 +1769,10 @@ pub fn run() {
                 eprintln!("{}", problem.message);
             }
 
+            let handle = app.handle().clone();
+            let _ = app.state::<Stage>().on_moves.set(Box::new(move |moves| {
+                let _ = handle.emit(MOVES_CHANGED, moves);
+            }));
             let handle = app.handle().clone();
             thread::spawn(move || catch_up(&handle));
             let handle = app.handle().clone();
@@ -1675,6 +1826,7 @@ mod tests {
     use std::{
         os::unix::fs::PermissionsExt,
         process::{Child, Stdio},
+        sync::Arc,
     };
 
     /// A stage in a temporary folder that leaves the real Launch Services database alone.
@@ -1761,6 +1913,22 @@ mod tests {
             config.panic_button.enabled = true;
             config.panic_button.apps = apps.iter().copied().cloned().collect();
             assert!(config.start_panic(Local::now().naive_local()));
+        }
+
+        /// Writes down every change to the moves from now on, as the names and steps on the list.
+        fn write_down_moves(&self) -> Arc<Mutex<Vec<String>>> {
+            let written = Arc::new(Mutex::new(Vec::new()));
+            let log = written.clone();
+            let tell = move |moves: &[Move]| {
+                let on_list = moves
+                    .iter()
+                    .map(|one| format!("{} {:?}", one.name, one.step));
+                log.lock()
+                    .unwrap()
+                    .push(on_list.collect::<Vec<_>>().join(", "));
+            };
+            assert!(self.stage.on_moves.set(Box::new(tell)).is_ok());
+            written
         }
 
         fn active(&self) -> Vec<ActiveSchedule> {
@@ -2110,6 +2278,90 @@ mod tests {
         assert_eq!(fixture.visible(), ["Alpha", "Gamma"]);
         assert_eq!(fixture.hidden(), ["Beta"]);
         assert!(fixture.active().is_empty());
+    }
+
+    #[test]
+    fn a_move_is_on_the_list_until_it_is_over() {
+        let fixture = Fixture::new("moves");
+        let path = fixture.install("Applications/Alpha.app", "org.example.alpha");
+        let mut app = fixture.open(&path);
+        let written = fixture.write_down_moves();
+        let take = || std::mem::take(&mut *written.lock().unwrap());
+
+        assert!(fixture.stage.hide(&path, false, None).is_err());
+        assert!(take().is_empty(), "it only asked whether it may quit");
+        fixture.stage.hide(&path, true, None).unwrap();
+        app.wait().unwrap();
+        let steps = [
+            "Alpha Quitting",
+            "Alpha Leaving",
+            "Alpha Moving",
+            "Alpha Arriving",
+            "",
+        ];
+        assert_eq!(take(), steps);
+
+        fixture.stage.restore("Alpha", None).unwrap();
+        assert_eq!(take(), steps[1..]);
+
+        // Something in the way, so the move fails halfway.
+        let folder = fixture.root.join("Applications");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        let blocked = fixture.stage.hide(&path, false, None);
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(blocked.is_err());
+        assert_eq!(take(), ["Alpha Leaving", "Alpha Moving", ""]);
+    }
+
+    #[test]
+    fn apps_of_a_schedule_are_on_the_list_together() {
+        let fixture = Fixture::new("moves-together");
+        let alpha = fixture.install("Applications/Alpha.app", "org.example.alpha");
+        let beta = fixture.install("Applications/Beta.app", "org.example.beta");
+        let open = fixture.install("Applications/Open.app", "org.example.open");
+        let mut app = fixture.open(&open);
+        fixture.schedule("work", &[&alpha, &beta, &open]);
+        let written = fixture.write_down_moves();
+        let take = || std::mem::take(&mut *written.lock().unwrap());
+
+        fixture.at(9);
+        let hiding = take();
+        assert_eq!(hiding[1], "Alpha Waiting, Beta Waiting");
+        assert_eq!(hiding[2], "Beta Waiting, Alpha Leaving");
+        assert_eq!(hiding.last().unwrap(), "");
+        assert!(!hiding.concat().contains("Open"), "it stays where it is");
+
+        fixture.at(12);
+        assert!(take().is_empty(), "nothing moved");
+        fixture.at(17);
+        assert_eq!(take()[1], "Alpha Waiting, Beta Waiting");
+        assert_eq!(fixture.visible(), ["Alpha", "Beta", "Open"]);
+        app.kill().unwrap();
+        app.wait().unwrap();
+    }
+
+    #[test]
+    fn helpers_inside_an_app_are_found() {
+        let fixture = Fixture::new("helpers");
+        let app = fixture.install("Applications/Alpha.app", "org.example.alpha");
+        let inside = "Applications/Alpha.app/Contents";
+        let helper = "Frameworks/Core.framework/Versions/A/Helpers/Helper.app";
+        let helper = fixture.install(&format!("{inside}/{helper}"), "org.example.helper");
+        let nested = fixture.install(
+            &format!("{inside}/Frameworks/Outer.app/Contents/Library/Inner.app"),
+            "org.example.inner",
+        );
+        let flat = fixture.root.join(inside).join("Resources/Flat.app");
+        fs::create_dir_all(&flat).unwrap();
+        fs::write(flat.join("Info.plist"), "").unwrap();
+        let link = fixture.root.join(inside).join("Link.app");
+        std::os::unix::fs::symlink(&helper, link).unwrap();
+
+        let mut found = bundles_within(&app);
+        found.sort();
+        let mut expected = vec![app, helper, nested, flat];
+        expected.sort();
+        assert_eq!(found, expected);
     }
 
     #[test]
