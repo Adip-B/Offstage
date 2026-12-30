@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The popover may listen for backend events. Everything else goes through Offstage's own commands.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen"]
+}
