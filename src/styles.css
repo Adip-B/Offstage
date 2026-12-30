@@ -320,7 +320,7 @@ main::-webkit-scrollbar-thumb {
 
 .ticket,
 .banner,
-.decoy-mode,
+.feature,
 .switch,
 .sheet,
 .form-actions,
@@ -581,7 +581,7 @@ main:has(> .list > .line) {
 
 /* As wide as without a scroll bar, which has room beside it. */
 .settings,
-#schedule-form,
+main > form,
 #decoy section {
   width: 316px;
 }
@@ -651,21 +651,21 @@ legend,
   font-size: 11.5px;
 }
 
-.decoy-mode .card {
+.feature .card {
   padding: 12px 14px 12px 16px;
 }
 
-.decoy-mode label {
+.feature label {
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
 
-.decoy-mode .name {
+.feature .name {
   font-size: 19px;
 }
 
-.decoy-mode p {
+.feature p {
   margin-top: 5px;
   font-size: 11.5px;
   font-weight: 500;
@@ -708,7 +708,7 @@ legend,
   outline-color: var(--print);
 }
 
-.decoy-mode .stub {
+.feature .stub {
   width: 100%;
   height: 30px;
   font-weight: 600;
@@ -758,7 +758,7 @@ legend,
   list-style: none;
 }
 
-#schedules .card {
+#schedules li {
   height: 66px;
 }
 
@@ -781,7 +781,24 @@ legend,
 }
 
 #schedules .note {
-  max-width: 226px;
+  max-width: 166px;
+}
+
+#schedules .stub span {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* The seconds that are left. */
+#schedules .previewing .stub span {
+  font: 700 28px/1 "Helvetica Neue", Helvetica, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.035em;
+  writing-mode: horizontal-tb;
+}
+
+#schedules .stub[aria-disabled="true"] span {
+  opacity: 0.45;
 }
 
 /* A schedule that is on has the dot instead. */
@@ -813,12 +830,8 @@ legend,
   opacity: 0.09;
 }
 
-#schedules .off .card {
+#schedules .off :is(.card, .stub) {
   color: var(--ink-soft);
-}
-
-#schedules .off [role="switch"] {
-  background: color-mix(in srgb, var(--ink) 22%, transparent);
 }
 
 .slot {
@@ -844,12 +857,12 @@ legend,
   color: var(--ink);
 }
 
-#schedule-form {
+main > form {
   display: grid;
   gap: 13px;
 }
 
-#schedule-form h2 {
+main > form h2 {
   padding-left: 4px;
   font: 700 19px/1.1 "Helvetica Neue", Helvetica, sans-serif;
   letter-spacing: -0.03em;
@@ -908,12 +921,12 @@ legend,
   pointer-events: none;
 }
 
-#schedule-form #time-note {
+#time-note {
   margin-top: -8px;
   padding-top: 0;
 }
 
-#schedule-form #time-note:empty {
+#time-note:empty {
   display: none;
 }
 
@@ -921,7 +934,7 @@ legend,
   grid-template-columns: 46px repeat(6, 45px);
 }
 
-#schedule-apps {
+.picker .board {
   display: grid;
   gap: 3px;
   max-height: 150px;
@@ -930,13 +943,28 @@ legend,
   overscroll-behavior: contain;
 }
 
-#schedule-apps::-webkit-scrollbar {
+.picker .board::-webkit-scrollbar {
   width: 6px;
 }
 
-#schedule-apps::-webkit-scrollbar-thumb {
+.picker .board::-webkit-scrollbar-thumb {
   border-radius: 3px;
   background: color-mix(in srgb, var(--letter) 30%, transparent);
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 0 4px;
+  font: 700 13px/16px "Helvetica Neue", Helvetica, sans-serif;
+  letter-spacing: -0.01em;
+}
+
+/* These lie on the glass instead of a ticket. */
+.option [role="switch"]:not(:checked),
+#schedules .off [role="switch"] {
+  background: color-mix(in srgb, var(--ink) 22%, transparent);
 }
 
 .board .action {
@@ -1060,14 +1088,14 @@ dialog .stub {
 .form-actions .stub:hover,
 dialog .stub:hover,
 .banner .stub:hover,
-.decoy-mode .stub:hover {
+.feature .stub:hover {
   transform: translateY(2px);
 }
 
 .form-actions .stub:active,
 dialog .stub:active,
 .banner .stub:active,
-.decoy-mode .stub:active {
+.feature .stub:active {
   transform: translateY(4px);
 }
 
@@ -1187,6 +1215,12 @@ body:has(#about[open]) #backstage > * {
   border-radius: 2.5px;
   corner-shape: scoop;
   background: currentColor;
+}
+
+.manifesto .copyright {
+  margin-top: 16px;
+  color: var(--ink-soft);
+  font-size: 11px;
 }
 
 /* Stamped on a stub of its own. */
@@ -1496,7 +1530,7 @@ body:has(#about[open]) #backstage > * {
   .form-actions .stub,
   dialog .stub,
   .banner .stub,
-  .decoy-mode .stub,
+  .feature .stub,
   [role="switch"]::before {
     transition: transform 120ms ease-out;
   }

@@ -5,7 +5,7 @@ import {
   stopWatching,
   watchKeepAwake,
 } from "./awake.js";
-import { config, loadConfig } from "./config.js";
+import { config, decoyMask, isDecoy, loadConfig } from "./config.js";
 import {
   dropDecoy,
   isRaisedFor,
@@ -17,8 +17,9 @@ import {
 } from "./decoy.js";
 import { setFlaps } from "./flaps.js";
 import { setUpMyStage, showSettings } from "./my-stage.js";
+import { panicForm, setUpPanic, showPanicButton } from "./panic.js";
 import { printTicket } from "./paper.js";
-import { isEditing, renderSchedules, setUpSchedules, stepBack } from "./schedules.js";
+import { renderSchedules, scheduleForm, setUpSchedules } from "./schedules.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -34,6 +35,7 @@ const settings = $(".settings");
 const dialog = $('[role="alertdialog"]');
 const about = $("#about");
 const yesButton = $('.stub[value="yes"]');
+const forms = [scheduleForm, panicForm];
 
 const ACTIONS = {
   launch: { label: "Launch", command: "launch_hidden_app", args: (app) => ({ appName: app.name }) },
@@ -49,6 +51,8 @@ const ACTIONS = {
 let apps = { offstage: [], applications: [] };
 /** The schedules that are on, with what keeps them from hiding all of their apps. */
 let activeSchedules = [];
+/** Whether one of them is only a preview. */
+let isPreviewing = false;
 /** The trouble a schedule had that was last shown, so that it isn't shown again and again. */
 let reported;
 let activeTab = "offstage";
@@ -64,13 +68,15 @@ let presentations = 0;
 const busy = new Map();
 
 async function refresh() {
-  const [offstage, applications, active] = await Promise.all([
+  const [offstage, applications, active, panicProblem] = await Promise.all([
     invoke("list_hidden_apps"),
     invoke("list_installed_apps"),
     invoke("get_active_schedules"),
+    invoke("get_panic_problem"),
   ]);
   apps = { offstage, applications };
   activeSchedules = active;
+  showPanicButton(panicProblem);
   render();
 
   const problem = active.find((schedule) => schedule.problem)?.problem;
@@ -83,11 +89,12 @@ function render() {
   if (dialog.open || isLocked) return;
 
   const listsApps = activeTab in apps;
-  const showsForm = !listsApps && isEditing();
-  settings.hidden = listsApps || showsForm;
-  $("#schedule-form").hidden = !showsForm;
-  $(".form-actions").hidden = !showsForm;
-  $("footer").hidden = showsForm;
+  const form = listsApps ? undefined : openForm();
+  settings.hidden = listsApps || Boolean(form);
+  for (const { element } of forms) element.hidden = element !== form?.element;
+  $(".form-actions").hidden = !form;
+  if (form) $("#save-form").setAttribute("form", form.element.id);
+  $("footer").hidden = Boolean(form);
   $(".search").hidden = !listsApps;
 
   const query = search.value.trim().toLocaleLowerCase();
@@ -109,8 +116,8 @@ function render() {
   }
   // Measured only now, because rows of the departures board change the width of the panel.
   if (!settings.hidden) {
-    for (const ticket of settings.querySelectorAll(".choices, .decoy-mode")) {
-      printTicket(ticket, ticket.id || "Decoy Mode");
+    for (const ticket of settings.querySelectorAll(".choices, .feature")) {
+      printTicket(ticket, ticket.id || ticket.querySelector(".name").textContent);
     }
     renderSchedules(activeSchedules);
   }
@@ -127,9 +134,13 @@ function render() {
     : "No third-party apps in your Applications folders.";
 
   const count = apps.offstage.length;
-  const also = activeSchedules.length ? ", schedule active" : "";
+  const isOn = isPreviewing ? ", preview on" : ", schedule active";
+  const also = activeSchedules.length ? isOn : "";
   $(".status").textContent = `${count || "No"} ${count === 1 ? "app" : "apps"} offstage${also}`;
 }
+
+/** The form that is open in place of the settings, if any. */
+const openForm = () => forms.find((form) => form.isOpen());
 
 function createRow(app, place) {
   const row = $(`#${activeTab}-row`).content.firstElementChild.cloneNode(true);
@@ -283,7 +294,7 @@ function setLocked(locked) {
   if (locked) {
     // Coming back would play the last change of tabs again.
     $(".tabs").classList.remove("turned");
-    raiseDecoy(config.mask_preset);
+    raiseDecoy(decoyMask());
     return;
   }
   dropDecoy();
@@ -292,10 +303,25 @@ function setLocked(locked) {
   render();
 }
 
-/** Puts what belongs in the popover there, for the next time it opens. */
+/** Puts what belongs in the popover there, for the next time it opens. Returns whether it had to. */
 function settle() {
-  const isRight = config.decoy_enabled ? isRaisedFor(config.mask_preset) : !isLocked;
-  if (!isRight) setLocked(config.decoy_enabled);
+  const isRight = isDecoy() ? isRaisedFor(decoyMask()) : !isLocked;
+  if (!isRight) setLocked(isDecoy());
+  return !isRight;
+}
+
+/** Swaps the decoy for Offstage, if this is a way out. After a panic it may not be, or not yet. */
+async function unlock(byTripleClick) {
+  if (config.panicking) {
+    // Nothing shows that it was refused, because that would give the decoy away.
+    const after = await invoke("end_panic", { byTripleClick });
+    if (!after) return;
+    Object.assign(config, after.config);
+    showSettings();
+    showProblem(after.problem);
+  }
+  setLocked(false);
+  present();
 }
 
 /**
@@ -332,6 +358,14 @@ function showAwake() {
   if (!note.hidden) note.title = describeKeepAwake();
 }
 
+/** Opens the About popup, scrolled down this far. The copyright is at the end. */
+function openAbout(scrollTop) {
+  about.showModal();
+  const manifesto = about.querySelector(".manifesto");
+  manifesto.scrollTop = Math.min(scrollTop, manifesto.scrollHeight);
+  printTicket(about.querySelector(".colophon"), "About");
+}
+
 function focusFirst() {
   if (!isLocked && activeTab in apps) search.focus();
 }
@@ -365,11 +399,9 @@ $("#open-settings").addEventListener("click", () => {
 });
 $("#dismiss").addEventListener("click", () => showProblem(null));
 $("#quit").addEventListener("click", quit);
-$("#open-about").addEventListener("click", () => {
-  about.showModal();
-  about.querySelector(".manifesto").scrollTop = 0;
-  printTicket(about.querySelector(".colophon"), "About");
-});
+$("#open-about").addEventListener("click", () => openAbout(0));
+$("#open-copyright").addEventListener("click", () => openAbout(Infinity));
+$("#cancel-form").addEventListener("click", () => openForm().close());
 about.addEventListener("click", ({ target }) => {
   // What is around the pane counts as the dialog itself.
   if (target === about || target.closest("button")) about.close();
@@ -398,8 +430,8 @@ document.addEventListener("keydown", (event) => {
   if (search.value && !isLocked && activeTab in apps) {
     search.value = "";
     render();
-  } else if (!isLocked && activeTab === "my-stage" && isEditing()) {
-    stepBack();
+  } else if (!isLocked && activeTab === "my-stage" && openForm()) {
+    openForm().stepBack();
   } else {
     invoke("close_popover");
   }
@@ -420,37 +452,42 @@ listen("apps-changed", refresh);
 
 await Promise.all([loadConfig(), lookAtKeepAwake().catch(console.error)]);
 setUpMyStage(showProblem);
-setUpSchedules({
-  listApps: () => [
-    ...apps.applications.map(({ name, path }) => ({ name, path })),
-    ...apps.offstage.map((app) => ({ name: app.name, path: app.original_path })),
-  ],
-  confirm,
-  redraw: render,
-  onProblem: showProblem,
-});
-setUpDecoy({
-  unlock() {
-    setLocked(false);
-    present();
-  },
-  quit: quitDecoy,
-});
-setLocked(config.decoy_enabled);
+const listApps = () => [
+  ...apps.applications.map(({ name, path }) => ({ name, path })),
+  ...apps.offstage.map((app) => ({ name: app.name, path: app.original_path })),
+];
+setUpPanic({ listApps, redraw: render, onProblem: showProblem });
+setUpSchedules({ listApps, confirm, redraw: render, onProblem: showProblem });
+setUpDecoy({ unlock, quit: quitDecoy });
+setLocked(isDecoy());
 listen("lock-decoy", () => {
   restDecoy();
   stopWatching();
   settle();
 });
-listen("opened", () => {
-  // A schedule may have changed what belongs here since it closed.
+listen("opened", async () => {
+  // A schedule may have changed what belongs here since it closed. Nothing can be seen until then.
+  await loadConfig();
   settle();
   present();
+});
+listen("panic", ({ payload }) => {
+  Object.assign(config, payload);
+  restDecoy();
+  settle();
 });
 listen("schedule-state-changed", async () => {
   await loadConfig();
   showSettings();
-  refresh();
+  const preview = (await invoke("get_active_schedules")).find((one) => one.preview_until);
+  const hasChanged = isPreviewing !== Boolean(preview);
+  isPreviewing = Boolean(preview);
+  await refresh();
+  if (!hasChanged) return;
+  // A preview shows its decoy straight away, and takes it down again.
+  const schedule = config.schedules.find(({ id }) => id === preview?.id);
+  const isAboutDecoy = preview ? schedule?.override_decoy : isLocked;
+  if (isAboutDecoy && settle() && document.hasFocus()) present();
 });
 // In case it was opened before this was ready.
 present();

@@ -13,6 +13,7 @@ The third tab changes how Offstage looks and what it passes for.
 - **Appearance** follows macOS, or stays light or dark.
 - **Menu Bar Mask** swaps the ticket in the menu bar for another icon, with a matching name when you point at it. **Ghost** leaves an empty gap you can still click. If you can't find it, open Offstage again from Applications.
 - **Decoy Mode** makes the popover open as something harmless. It locks again every time it closes.
+- **Panic Button** hides the apps you choose and puts up a decoy when you press a shortcut, whichever app you are in.
 - **Schedules** hide apps at set times, and can change the mask and Decoy Mode as well.
 
 To get past a decoy, triple-click its title or press Cmd+Shift+O. To choose other keys, click the ones shown under Decoy Mode and press the new ones. They need Cmd, Ctrl or Option.
@@ -32,6 +33,22 @@ Right-click the menu bar icon for a menu. It isn't there in Decoy Mode, when a r
 - **Enter Decoy Mode for 5 Minutes** turns Decoy Mode on, then off again by itself. If the decoy is open when the time is up, it stays until you close it. Switching Decoy Mode on or off in My Stage cancels the 5 minutes, and your choice stays.
 - **Quit Offstage** quits without asking.
 
+### Panic button
+
+It is off until you switch it on. **Set Up** is where you choose the apps to hide, the mask and the decoy. The shortcut starts out as Ctrl+Option+Cmd+P.
+
+When you press it:
+
+- The popover closes, and the mask and decoy go up.
+- The apps you chose go out of sight at once, and those that were open are asked to quit. Offstage never forces them, so one with unsaved work can still ask what to do. Its windows are kept out of sight for the first seconds, and it is hidden for good once it quits.
+- For 30 seconds there is no way out. After that, your unlock shortcut works again, and so does triple-clicking the title unless you turned that off. Quitting Offstage doesn't end a panic.
+
+Getting out brings back the apps the panic hid, the mask and Decoy Mode. Apps you hid yourself stay hidden. Apps that a schedule wants stay hidden for that schedule.
+
+Offstage turns down a shortcut that is already used by macOS, including any you set up in System Settings, by another app for the whole Mac, or by the decoy. It checks again each time you open it, and says so under Panic Button if there is a clash. It can't see the shortcuts inside other apps' own menus. That is why it wants at least two of Cmd, Ctrl and Option, or one along with a function key.
+
+**If you turned off triple-clicking and forgot the unlock shortcut**, quit Offstage with the power button in the decoy. Open `~/.offstage.noindex/config.json` in a text editor, change `"triple_click": false` to `true`, and open Offstage again.
+
 ### Vorssaint
 
 If you have the Vorssaint app, the Awake decoy shows its Keep Awake: whether it is on, since when, and whether the display stays on too. While it is on, Offstage's own footer says **Awake**.
@@ -42,6 +59,7 @@ Offstage only looks. It asks macOS which apps keep the Mac awake, and has no way
 
 A schedule hides its apps when it starts and brings them back when it ends. Apps you hid yourself stay hidden.
 
+- **Preview** on its ticket turns a schedule on for 30 seconds, whatever the time is, so you can see what it does. Click the countdown to end it early.
 - Offstage checks every 30 seconds, so apps can move up to 30 seconds late. It also checks as soon as your Mac wakes. It has to be open for both. If it was closed when a schedule ended, the apps come back the next time you open it.
 - It never quits an app. One that is open is hidden once you quit it. One you opened from Offstage comes back once you quit it.
 - An app you restore while its schedule is on is hidden again at the next check, unless it is open.
@@ -87,7 +105,7 @@ open /Applications/Offstage.app
 
 The power button at the bottom of the popover quits Offstage, after asking you first. Hidden apps stay hidden, and schedules stop until you open it again.
 
-The info button beside it opens the About popup. Neither the button nor the popup appears in Decoy Mode.
+The info button opens the About popup, and the © button opens it at the copyright. Neither the buttons nor the popup appear in Decoy Mode.
 
 To have it start with your Mac, add it under System Settings > General > Login Items.
 
@@ -153,9 +171,11 @@ Offstage/
 │   ├── styles.css
 │   ├── main.js                    the lists, the tabs, and locking
 │   ├── my-stage.js                the My Stage tab
+│   ├── panic.js                   its panic button, and the form for it
 │   ├── schedules.js               its schedules, and the form for them
+│   ├── picker.js                  the board in both forms for choosing apps
 │   ├── awake.js                   what Vorssaint is doing, in words
-│   ├── shortcut.js                names, recognises and records the unlock shortcut
+│   ├── shortcut.js                names, recognises and records shortcuts
 │   ├── decoy.js                   the decoys
 │   ├── notes.js                   the scratchpad and its formatting
 │   ├── config.js                  loads and saves the settings
@@ -174,6 +194,7 @@ Offstage/
         ├── awake.rs               asks macOS whether Vorssaint keeps the Mac awake
         ├── config.rs              what config.json holds, and its tests
         ├── gpu.rs                 asks macOS how busy the graphics chip is
+        ├── hotkey.rs              the panic shortcut, and whether it is free
         └── lib.rs                 the backend and its tests
 ```
 

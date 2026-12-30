@@ -7,6 +7,7 @@
 mod awake;
 mod config;
 mod gpu;
+mod hotkey;
 
 use std::{
     cell::{Cell, RefCell},
@@ -17,13 +18,16 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     ptr::NonNull,
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
     thread::{self, Thread},
     time::{Duration, Instant},
 };
 
 use block2::RcBlock;
-use chrono::{Local, NaiveDateTime};
+use chrono::{Local, NaiveDateTime, TimeDelta};
 use objc2::{rc::Retained, runtime::Bool, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
@@ -50,7 +54,7 @@ use tauri::{
 use tauri_plugin_positioner::{Position, WindowExt};
 
 use awake::KeepAwake;
-use config::{Changes, Config, Mask, Schedule, Theme};
+use config::{is_over, Changes, Config, Mask, PanicButton, Schedule, Theme};
 
 const VAULT: &str = ".offstage.noindex";
 const MANIFEST: &str = ".manifest.json";
@@ -76,6 +80,10 @@ const OPENED: &str = "opened";
 const LOCK_DECOY: &str = "lock-decoy";
 /// Tells the popover that a schedule has begun, ended or moved an app.
 const SCHEDULES_CHANGED: &str = "schedule-state-changed";
+/// Tells the popover that the panic button was pressed, along with the settings since then.
+const PANIC: &str = "panic";
+/// What the manifest has in place of a schedule's ID for apps that the panic button hid.
+const PANIC_ID: &str = "panic";
 /// The radius of the bite taken out of each corner of the popover. styles.css has the same number.
 const BITE: f64 = 16.0;
 
@@ -83,6 +91,10 @@ const BITE: f64 = 16.0;
 const POLL: Duration = Duration::from_secs(3);
 /// How often to look at the schedules. Changing one has them looked at straight away.
 const SCHEDULE_CHECK: Duration = Duration::from_secs(30);
+/// How often to look whether an app that the panic button told to quit has done so, at first.
+const PANIC_CHECK: Duration = Duration::from_millis(500);
+/// How long a preview of a schedule lasts.
+const PREVIEW: TimeDelta = TimeDelta::seconds(30);
 /// How long a launched app may take to show up as a process.
 const SLOW_LAUNCH: Duration = Duration::from_secs(30);
 /// How long an app may take to quit before hiding it is called off.
@@ -131,6 +143,31 @@ struct HiddenApp {
 struct ActiveSchedule {
     id: String,
     /// Apps that are open. They are hidden once the user quits them.
+    waiting_for: Vec<String>,
+    problem: Option<Failure>,
+    /// When this is over if it is only a preview, in milliseconds since 1970.
+    preview_until: Option<i64>,
+}
+
+/// A schedule that is on for a moment, so that the user can see what it does.
+#[derive(Clone, Debug)]
+struct Preview {
+    schedule: String,
+    until: NaiveDateTime,
+}
+
+/// The apps that a schedule or the panic button wants hidden.
+#[derive(Clone, Copy)]
+struct Claim<'a> {
+    id: &'a str,
+    apps: &'a [PathBuf],
+}
+
+/// How far a claim has got.
+#[derive(Debug, Default)]
+struct Hiding {
+    moved: bool,
+    /// Apps that are open.
     waiting_for: Vec<String>,
     problem: Option<Failure>,
 }
@@ -201,6 +238,9 @@ struct Stage {
     /// Never held while anything waits for the main thread, which takes it too.
     config: Mutex<Config>,
     active_schedules: Mutex<Vec<ActiveSchedule>>,
+    preview: Mutex<Option<Preview>>,
+    /// How the panic button's apps are doing, for as long as the panic lasts.
+    panic: Mutex<Option<Hiding>>,
     /// The thread that looks at the schedules.
     scheduler: OnceLock<Thread>,
     lsregister: Registrar,
@@ -211,6 +251,8 @@ impl Stage {
         Self {
             config: Mutex::new(Config::load(&vault)),
             active_schedules: Mutex::default(),
+            preview: Mutex::default(),
+            panic: Mutex::default(),
             scheduler: OnceLock::new(),
             folders,
             vault,
@@ -379,41 +421,73 @@ impl Stage {
     ///
     /// This goes by how things are now rather than by when a schedule starts or ends. So it catches
     /// up by itself after Offstage was closed, the Mac slept, or a schedule was edited or deleted.
+    /// Previews and the panic button work the same way.
     fn follow_schedules(&self, now: NaiveDateTime) -> (bool, bool) {
         let were_on = self.active_schedules.lock().unwrap().clone();
-        let (schedules_on, settings_changed) = {
+        let preview = {
+            let mut preview = self.preview.lock().unwrap();
+            preview.take_if(|preview| is_over(preview.until, PREVIEW, now));
+            preview.clone()
+        };
+        let (schedules_on, panic_apps, settings_changed) = {
             let mut config = self.config.lock().unwrap();
             let mut schedules_on = config.schedules.clone();
             schedules_on.retain(|schedule| schedule.is_on(now));
             let has_begun = |on: &&Schedule| !were_on.iter().any(|was| was.id == on.id);
             let begun: Vec<_> = schedules_on.iter().filter(has_begun).collect();
+            let has_new = !begun.is_empty();
             config.note_begun(&begun);
+            if let Some(preview) = &preview {
+                // Ahead of the others, because the first one gets the mask that it wants.
+                schedules_on.retain(|schedule| schedule.id != preview.schedule);
+                let schedule = config
+                    .schedules
+                    .iter()
+                    .find(|one| one.id == preview.schedule);
+                schedules_on.splice(0..0, schedule.cloned());
+            }
             let changed = config.follow(&schedules_on, now);
             // One that has begun may now be the one used last.
-            if changed || !begun.is_empty() {
+            if changed || has_new {
                 if let Err(problem) = config.save(&self.vault) {
                     eprintln!("{problem}");
                 }
             }
-            (schedules_on, changed)
+            let panic_apps = config.panicking.map(|_| config.panic_button.apps.clone());
+            (schedules_on, panic_apps, changed)
         };
 
-        let mut moved = self.bring_back(&schedules_on);
+        let panic = panic_apps
+            .as_deref()
+            .map(|apps| Claim { id: PANIC_ID, apps });
+        let of_schedule = |schedule: &'_ Schedule| -> (String, Vec<PathBuf>) {
+            (schedule.id.clone(), schedule.apps.clone())
+        };
+        let wanted: Vec<_> = schedules_on.iter().map(of_schedule).collect();
+        let schedules = wanted.iter().map(|(id, apps)| Claim { id, apps });
+        // An app that both want belongs to the panic, which has no end of its own.
+        let claims: Vec<_> = panic.into_iter().chain(schedules.clone()).collect();
+
+        let mut moved = self.bring_back(&claims);
+        let panic = panic.map(|panic| self.hide_for(panic));
+        moved |= panic.as_ref().is_some_and(|panic| panic.moved);
+        *self.panic.lock().unwrap() = panic;
+
         let mut active = Vec::new();
-        for schedule in schedules_on {
-            let (mut waiting_for, mut problem) = (Vec::new(), None);
-            // The rest are hidden already, or not on this Mac any more.
-            for path in schedule.apps.iter().filter(|path| path.exists()) {
-                match self.hide(path, false, Some(&schedule.id)) {
-                    Ok(()) => moved = true,
-                    Err(failure) if failure.needs_quit => waiting_for.push(name_of(path)),
-                    Err(failure) => problem = problem.or(Some(failure)),
-                }
-            }
+        for claim in schedules {
+            let hiding = self.hide_for(claim);
+            moved |= hiding.moved;
+            let preview = preview
+                .as_ref()
+                .filter(|preview| preview.schedule == claim.id);
             active.push(ActiveSchedule {
-                id: schedule.id,
-                waiting_for,
-                problem,
+                id: claim.id.to_owned(),
+                waiting_for: hiding.waiting_for,
+                problem: hiding.problem,
+                preview_until: preview.and_then(|preview| {
+                    let until = preview.until.and_local_timezone(Local).earliest()?;
+                    Some(until.timestamp_millis())
+                }),
             });
         }
 
@@ -423,22 +497,36 @@ impl Stage {
         (changed, settings_changed)
     }
 
-    /// Restores every app whose schedule is no longer on, or no longer has that app. One that is
-    /// open stays until the user has quit it. Returns whether any app moved.
-    fn bring_back(&self, schedules_on: &[Schedule]) -> bool {
+    /// Hides the apps of a claim, apart from those that are open.
+    fn hide_for(&self, claim: Claim) -> Hiding {
+        let mut hiding = Hiding::default();
+        // The rest are hidden already, or not on this Mac any more.
+        for path in claim.apps.iter().filter(|path| path.exists()) {
+            match self.hide(path, false, Some(claim.id)) {
+                Ok(()) => hiding.moved = true,
+                Err(failure) if failure.needs_quit => hiding.waiting_for.push(name_of(path)),
+                Err(failure) => hiding.problem = hiding.problem.or(Some(failure)),
+            }
+        }
+        hiding
+    }
+
+    /// Restores every app that nothing claims any more. One that is open stays until the user has
+    /// quit it. Returns whether any app moved.
+    fn bring_back(&self, claims: &[Claim]) -> bool {
         let mut moved = false;
         for (name, record) in self.manifest().unwrap_or_default() {
             let Some(id) = record.hidden_by_schedule else {
                 continue;
             };
-            let mut takers = schedules_on
+            let mut takers = claims
                 .iter()
-                .filter(|schedule| schedule.apps.contains(&record.original_path));
-            if takers.clone().any(|schedule| schedule.id == id) {
+                .filter(|claim| claim.apps.contains(&record.original_path));
+            if takers.clone().any(|claim| claim.id == id) {
                 continue;
             }
             let result = match takers.next() {
-                Some(taker) => self.hand_over(&name, &id, &taker.id),
+                Some(taker) => self.hand_over(&name, &id, taker.id),
                 // What goes wrong here is tried again next time. Until then the app is still listed,
                 // and restoring it from there says what the trouble is.
                 None => self.restore(&name, Some(&id)),
@@ -446,6 +534,71 @@ impl Stage {
             moved |= result.is_ok();
         }
         moved
+    }
+
+    /// Gets apps out of sight at once, and asks them to quit so that they can be hidden for good. One
+    /// that wants to save something first is kept out of sight while it waits for an answer.
+    fn vanish(&self, apps: &[PathBuf]) {
+        // One that is offstage already may have been opened there.
+        let offstage = apps
+            .iter()
+            .filter_map(|app| Some(self.vault.join(app.file_name()?)));
+        let bundles: Vec<_> = apps.iter().cloned().chain(offstage).collect();
+        let open = || -> Vec<_> {
+            let running = self.running_executables();
+            let is_wanted =
+                |exe: &Path| bundles.iter().any(|bundle| is_main_executable(exe, bundle));
+            let wanted = running.into_iter().filter(|(_, exe)| is_wanted(exe));
+            wanted.map(|(pid, _)| pid).collect()
+        };
+        let hide = |pid: &libc::pid_t| {
+            NSRunningApplication::runningApplicationWithProcessIdentifier(*pid)
+                .filter(|app| !app.isHidden())
+                .map(|app| app.hide())
+        };
+        // All of them disappear before the first one is asked to quit.
+        let found = open();
+        for pid in &found {
+            hide(pid);
+        }
+        for pid in found {
+            ask_to_quit(pid);
+        }
+        let asked = Instant::now();
+        while asked.elapsed() < SLOW_QUIT {
+            thread::sleep(Duration::from_millis(250));
+            let left = open();
+            if left.is_empty() {
+                break;
+            }
+            for pid in &left {
+                hide(pid);
+            }
+        }
+    }
+
+    /// How long the schedules can be left alone, unless something changes.
+    fn next_check(&self, now: NaiveDateTime) -> Duration {
+        let (decoy_until, is_locked) = {
+            let config = self.config.lock().unwrap();
+            (config.decoy_until, config.is_locked(now))
+        };
+        let preview_until = self.preview.lock().unwrap().as_ref().map(|it| it.until);
+        let until = |end: NaiveDateTime| (end - now).to_std().unwrap_or_default();
+        let is_panic_waiting = {
+            let panic = self.panic.lock().unwrap();
+            panic.as_ref().is_some_and(|it| !it.waiting_for.is_empty())
+        };
+        // The longer an app has taken to quit, the less likely it is to do so any moment.
+        let panic_check = if is_locked { PANIC_CHECK } else { POLL };
+        [
+            decoy_until.map(until),
+            preview_until.map(until),
+            is_panic_waiting.then_some(panic_check),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(SCHEDULE_CHECK, Duration::min)
     }
 
     /// Leaves an app hidden for another schedule.
@@ -502,24 +655,13 @@ impl Stage {
             .any(|(_, exe)| is_main_executable(exe, bundle))
     }
 
-    /// Asks an app to quit the way the Dock does, so it can still offer to save, and waits for it.
-    ///
-    /// Unlike telling it to quit through `osascript`, this needs no Automation permission per app.
+    /// Asks an app to quit, and waits for it.
     fn quit_and_wait(&self, bundle: &Path, name: &str) -> Result<(), Failure> {
         for (pid, exe) in self.running_executables() {
             if !is_main_executable(&exe, bundle) {
                 continue;
             }
-            match NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-                Some(app) => {
-                    app.terminate();
-                }
-                // Not a Mac app as such, so there is no one to ask but the process.
-                // SAFETY: sending a signal touches no memory of ours.
-                None => unsafe {
-                    libc::kill(pid, libc::SIGTERM);
-                },
-            }
+            ask_to_quit(pid);
         }
         let asked = Instant::now();
         while self.is_running(bundle) {
@@ -565,6 +707,22 @@ impl Stage {
             .and_then(|json| fs::write(&draft, json))
             .and_then(|()| fs::rename(&draft, &path))
             .map_err(|error| format!("{} can't be saved: {error}", path.display()).into())
+    }
+}
+
+/// Asks an app to quit the way the Dock does, so it can still offer to save.
+///
+/// Unlike telling it to quit through `osascript`, this needs no Automation permission per app.
+fn ask_to_quit(pid: libc::pid_t) {
+    match NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        Some(app) => {
+            app.terminate();
+        }
+        // Not a Mac app as such, so there is no one to ask but the process.
+        // SAFETY: sending a signal touches no memory of ours.
+        None => unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        },
     }
 }
 
@@ -737,7 +895,7 @@ fn run_schedules(app: &AppHandle) {
     loop {
         let (changed, settings_changed) = stage.follow_schedules(Local::now().naive_local());
         if settings_changed {
-            let mask = stage.config.lock().unwrap().mask_preset;
+            let mask = stage.config.lock().unwrap().mask();
             if let Err(error) = set_tray_mask(app.clone(), mask) {
                 eprintln!("the menu bar icon could not change: {error}");
             }
@@ -745,11 +903,8 @@ fn run_schedules(app: &AppHandle) {
         if changed {
             let _ = app.emit(SCHEDULES_CHANGED, ());
         }
-        let decoy_until = stage.config.lock().unwrap().decoy_until;
-        let decoy_left = decoy_until.map(|until| until - Local::now().naive_local());
-        let wait = decoy_left.map_or(SCHEDULE_CHECK, |left| left.to_std().unwrap_or_default());
         // `wake_scheduler` cuts this short.
-        thread::park_timeout(wait.min(SCHEDULE_CHECK));
+        thread::park_timeout(stage.next_check(Local::now().naive_local()));
     }
 }
 
@@ -850,6 +1005,20 @@ fn get_config(stage: State<Stage>) -> Config {
 #[tauri::command]
 fn save_config(stage: State<Stage>, changes: Changes) -> Result<(), Failure> {
     let has_schedules = changes.schedules.is_some();
+    if let Some(new) = &changes.panic_button {
+        let config = stage.config.lock().unwrap().clone();
+        if new.shortcut.keys == config.unlock_shortcut {
+            return Err("That is the unlock shortcut. The panic button needs its own.".into());
+        }
+        if new.enabled {
+            listen_for_panic(new)?;
+        } else {
+            if new.shortcut != config.panic_button.shortcut {
+                hotkey::try_out(&new.shortcut, main_thread()?)?;
+            }
+            hotkey::listen_for(None, main_thread()?)?;
+        }
+    }
     let saved = {
         let mut config = stage.config.lock().unwrap();
         config.apply(changes);
@@ -859,6 +1028,123 @@ fn save_config(stage: State<Stage>, changes: Changes) -> Result<(), Failure> {
         wake_scheduler(&stage);
     }
     Ok(saved?)
+}
+
+fn main_thread() -> Result<MainThreadMarker, Failure> {
+    MainThreadMarker::new().ok_or_else(|| "Shortcuts belong to the main thread.".into())
+}
+
+/// Has the panic button's shortcut do its work, or nothing if the button is off.
+fn listen_for_panic(button: &PanicButton) -> Result<(), Failure> {
+    let shortcut = button.enabled.then_some(&button.shortcut);
+    Ok(hotkey::listen_for(shortcut, main_thread()?)?)
+}
+
+/// What keeps the panic button from working, if anything. Its shortcut may have been free when it was
+/// chosen, and taken since.
+#[tauri::command]
+fn get_panic_problem(stage: State<Stage>, paused: State<PanicPaused>) -> Option<Failure> {
+    if paused.0.load(Ordering::Relaxed) {
+        return None;
+    }
+    let button = stage.config.lock().unwrap().panic_button.clone();
+    listen_for_panic(&button).err()
+}
+
+/// Has the panic shortcut do nothing while the user records a new one, which may be the same.
+#[tauri::command]
+fn pause_panic_button(
+    stage: State<Stage>,
+    paused: State<PanicPaused>,
+    is_paused: bool,
+) -> Result<(), Failure> {
+    paused.0.store(is_paused, Ordering::Relaxed);
+    if is_paused {
+        return Ok(hotkey::listen_for(None, main_thread()?)?);
+    }
+    let button = stage.config.lock().unwrap().panic_button.clone();
+    listen_for_panic(&button)
+}
+
+/// Gets everything that should be out of sight out of sight, starting with the popover.
+fn panic(app: &AppHandle) {
+    let stage = app.state::<Stage>();
+    let (config, saved) = {
+        let mut config = stage.config.lock().unwrap();
+        if !config.start_panic(Local::now().naive_local()) {
+            return;
+        }
+        (config.clone(), config.save(&stage.vault))
+    };
+    if let Err(problem) = saved {
+        eprintln!("{problem}");
+    }
+    let was_open = app
+        .get_webview_window(POPOVER)
+        .is_some_and(|popover| popover.is_visible().unwrap_or(false) && popover.hide().is_ok());
+    // The settings come along, so that the popover can't open again before it knows them.
+    let _ = app.emit(PANIC, &config);
+    if let Err(error) = set_tray_mask(app.clone(), config.mask()) {
+        eprintln!("the menu bar icon could not change: {error}");
+    }
+    if was_open {
+        // Hands focus back to the app the user was in.
+        let _ = app.hide();
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        let stage = app.state::<Stage>();
+        wake_scheduler(&stage);
+        stage.vanish(&config.panic_button.apps);
+        wake_scheduler(&stage);
+    });
+}
+
+/// What the user comes back to after a panic.
+#[derive(Debug, Serialize)]
+struct AfterPanic {
+    config: Config,
+    problem: Option<Failure>,
+}
+
+/// Ends the panic, unless it is too early or this isn't a way out. The panic button's apps come back,
+/// and so do the mask and Decoy Mode from before.
+#[tauri::command]
+fn end_panic(
+    app: AppHandle,
+    stage: State<Stage>,
+    by_triple_click: bool,
+) -> Result<Option<AfterPanic>, Failure> {
+    let config = {
+        let mut config = stage.config.lock().unwrap();
+        if !config.end_panic(by_triple_click, Local::now().naive_local()) {
+            return Ok(None);
+        }
+        if let Err(problem) = config.save(&stage.vault) {
+            eprintln!("{problem}");
+        }
+        config.clone()
+    };
+    set_tray_mask(app, config.mask()).map_err(|error| error.to_string())?;
+    let hiding = stage.panic.lock().unwrap().take().unwrap_or_default();
+    wake_scheduler(&stage);
+    let stayed = hiding.waiting_for.first().map(|name| {
+        format!("{name} didn't quit, so the panic button only got its windows out of sight.").into()
+    });
+    Ok(Some(AfterPanic {
+        config,
+        problem: hiding.problem.or(stayed),
+    }))
+}
+
+/// Has a schedule be on for half a minute, or ends that early if there is none given.
+#[tauri::command]
+fn preview_schedule(stage: State<Stage>, id: Option<String>) {
+    *stage.preview.lock().unwrap() = id.map(|schedule| Preview {
+        schedule,
+        until: Local::now().naive_local() + PREVIEW,
+    });
+    wake_scheduler(&stage);
 }
 
 /// The schedules that are on, as of the last look at them.
@@ -979,6 +1265,10 @@ fn close_popover(app: AppHandle) -> tauri::Result<()> {
 fn quit(app: AppHandle) {
     app.exit(0);
 }
+
+/// Whether the panic shortcut is off because the user is recording one.
+#[derive(Default)]
+struct PanicPaused(AtomicBool);
 
 /// When the popover last closed because it lost focus.
 #[derive(Default)]
@@ -1247,7 +1537,7 @@ fn click_icon(tray: &TrayIcon, button: MouseButton) -> tauri::Result<()> {
     let (is_decoy, schedule) = {
         let stage = app.state::<Stage>();
         let config = stage.config.lock().unwrap();
-        (config.decoy_enabled, config.recent_schedule().cloned())
+        (config.is_decoy(), config.recent_schedule().cloned())
     };
     if button == MouseButton::Right && !is_decoy {
         tray.set_menu(Some(make_menu(app, schedule.as_ref())?))?;
@@ -1277,6 +1567,7 @@ pub fn run() {
         .plugin(tauri_plugin_positioner::init())
         .manage(Stage::new(folders, home.join(VAULT), lsregister))
         .manage(LostFocus::default())
+        .manage(PanicPaused::default())
         .invoke_handler(tauri::generate_handler![
             list_installed_apps,
             list_hidden_apps,
@@ -1289,6 +1580,10 @@ pub fn run() {
             get_config,
             save_config,
             get_active_schedules,
+            preview_schedule,
+            get_panic_problem,
+            pause_panic_button,
+            end_panic,
             set_tray_mask,
             set_theme,
             conceal,
@@ -1318,7 +1613,14 @@ pub fn run() {
                 })
                 .build(app)?;
             let config = app.state::<Stage>().config.lock().unwrap().clone();
-            set_tray_mask(app.handle().clone(), config.mask_preset)?;
+            set_tray_mask(app.handle().clone(), config.mask())?;
+
+            let main_thread = MainThreadMarker::new().expect("apps are set up on the main thread");
+            let handle = app.handle().clone();
+            hotkey::set_up(move || panic(&handle), main_thread);
+            if let Err(problem) = listen_for_panic(&config.panic_button) {
+                eprintln!("{}", problem.message);
+            }
 
             let handle = app.handle().clone();
             thread::spawn(move || catch_up(&handle));
@@ -1342,6 +1644,11 @@ pub fn run() {
                 *window.state::<LostFocus>().0.lock().unwrap() = Some(Instant::now());
                 let _ = window.hide();
                 let _ = window.emit(LOCK_DECOY, ());
+                // The page says so itself when it stops recording, but this must never stay off.
+                let stage = window.state::<Stage>();
+                if window.state::<PanicPaused>().0.load(Ordering::Relaxed) {
+                    let _ = pause_panic_button(stage, window.state(), false);
+                }
             }
             // A window that really closes is gone for good.
             WindowEvent::CloseRequested { api, .. } => {
@@ -1448,6 +1755,14 @@ mod tests {
                 .0
         }
 
+        /// Has the panic button hide these apps.
+        fn press_panic(&self, apps: &[&PathBuf]) {
+            let mut config = self.stage.config.lock().unwrap();
+            config.panic_button.enabled = true;
+            config.panic_button.apps = apps.iter().copied().cloned().collect();
+            assert!(config.start_panic(Local::now().naive_local()));
+        }
+
         fn active(&self) -> Vec<ActiveSchedule> {
             self.stage.active_schedules.lock().unwrap().clone()
         }
@@ -1530,6 +1845,115 @@ mod tests {
         fixture.stage.hide(&path, true, None).unwrap();
         assert!(app.try_wait().unwrap().is_some(), "it is still open");
         assert_eq!(fixture.hidden(), ["Alpha"]);
+    }
+
+    #[test]
+    fn a_preview_is_a_schedule_that_is_on_for_half_a_minute() {
+        let fixture = Fixture::new("preview");
+        let path = fixture.install("Applications/Alpha.app", "org.example.alpha");
+        fixture.schedule("1", &[&path]);
+        {
+            let mut config = fixture.stage.config.lock().unwrap();
+            // Even one that is switched off can be tried out.
+            config.schedules[0].enabled = false;
+            config.schedules[0].override_mask = Some(Mask::Stats);
+            config.schedules[0].override_decoy = Some(true);
+        }
+        let day = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
+        let at = |second| day.and_hms_opt(20, 0, second).unwrap();
+        *fixture.stage.preview.lock().unwrap() = Some(Preview {
+            schedule: "1".into(),
+            until: at(30),
+        });
+
+        assert_eq!(fixture.stage.follow_schedules(at(0)), (true, true));
+        assert_eq!(fixture.hidden(), ["Alpha"]);
+        assert!(fixture.active()[0].preview_until.is_some());
+        let config = fixture.stage.config.lock().unwrap().clone();
+        assert_eq!((config.mask(), config.is_decoy()), (Mask::Stats, true));
+        assert_eq!(fixture.stage.next_check(at(10)), Duration::from_secs(20));
+
+        assert_eq!(fixture.stage.follow_schedules(at(29)), (false, false));
+        assert_eq!(fixture.stage.follow_schedules(at(30)), (true, true));
+        assert_eq!(fixture.visible(), ["Alpha"]);
+        assert!(fixture.active().is_empty());
+        let config = fixture.stage.config.lock().unwrap().clone();
+        assert_eq!((config.mask(), config.is_decoy()), (Mask::Default, false));
+        assert!(fixture.stage.preview.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_preview_leaves_a_schedule_that_has_begun_since_on() {
+        let fixture = Fixture::new("preview-real");
+        let path = fixture.install("Applications/Alpha.app", "org.example.alpha");
+        fixture.schedule("1", &[&path]);
+        let day = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
+        *fixture.stage.preview.lock().unwrap() = Some(Preview {
+            schedule: "1".into(),
+            until: day.and_hms_opt(9, 0, 10).unwrap(),
+        });
+        fixture
+            .stage
+            .follow_schedules(day.and_hms_opt(8, 59, 40).unwrap());
+        assert_eq!(fixture.hidden(), ["Alpha"]);
+        fixture.at(12);
+        assert_eq!(fixture.hidden(), ["Alpha"]);
+        assert_eq!(fixture.active()[0].preview_until, None);
+    }
+
+    #[test]
+    fn a_panic_hides_its_apps_until_it_is_over() {
+        let fixture = Fixture::new("panic");
+        let alpha = fixture.install("Applications/Alpha.app", "org.example.alpha");
+        let beta = fixture.install("Applications/Beta.app", "org.example.beta");
+        let gamma = fixture.install("Applications/Gamma.app", "org.example.gamma");
+        // One that the user hid before isn't the panic's to bring back.
+        fixture.stage.hide(&gamma, false, None).unwrap();
+        // The schedule wants one of them too. It is on from 9 to 17.
+        fixture.schedule("1", &[&beta]);
+        fixture.at(12);
+        assert_eq!(fixture.hidden(), ["Beta", "Gamma"]);
+
+        fixture.press_panic(&[&alpha, &beta, &gamma]);
+        fixture.at(12);
+        assert_eq!(fixture.hidden(), ["Alpha", "Beta", "Gamma"]);
+        // The schedule ends, but its app stays for the panic.
+        fixture.at(17);
+        assert_eq!(fixture.hidden(), ["Alpha", "Beta", "Gamma"]);
+
+        let later = Local::now().naive_local() + TimeDelta::seconds(31);
+        assert!(fixture.stage.config.lock().unwrap().end_panic(true, later));
+        fixture.at(17);
+        assert_eq!(fixture.hidden(), ["Gamma"]);
+        assert_eq!(fixture.visible(), ["Alpha", "Beta"]);
+        assert!(fixture.stage.panic.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_panic_quits_open_apps_and_then_hides_them() {
+        let fixture = Fixture::new("panic-open");
+        let path = fixture.install("Applications/Alpha.app", "org.example.alpha");
+        let mut app = fixture.open(&path);
+        fixture.press_panic(&[&path]);
+
+        fixture.at(12);
+        assert_eq!(fixture.visible(), ["Alpha"], "moved while it was open");
+        let now = Local::now().naive_local();
+        assert_eq!(fixture.stage.next_check(now), PANIC_CHECK);
+
+        fixture.stage.vanish(std::slice::from_ref(&path));
+        assert!(app.try_wait().unwrap().is_some(), "it is still open");
+        fixture.at(12);
+        assert_eq!(fixture.hidden(), ["Alpha"]);
+        assert_eq!(fixture.stage.next_check(now), SCHEDULE_CHECK);
+
+        // Offstage can open one that is hidden, and then that one has to go too.
+        let mut app = fixture.open(&fixture.stage.hidden_apps()[0].path);
+        fixture.stage.vanish(&[path]);
+        assert!(
+            app.try_wait().unwrap().is_some(),
+            "it is still open offstage"
+        );
     }
 
     #[test]

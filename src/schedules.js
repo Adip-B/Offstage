@@ -3,16 +3,17 @@
 // The backend decides when a schedule is on, and does what it asks for.
 
 import { changeConfig, config } from "./config.js";
-import { setFlaps } from "./flaps.js";
 import { printTicket } from "./paper.js";
+import { createPicker, nameOfApp } from "./picker.js";
+
+const { invoke } = window.__TAURI__.core;
 
 const $ = (selector) => document.querySelector(selector);
 
 const cards = $("#schedules");
 const form = $("#schedule-form");
 const fields = form.elements;
-const board = $("#schedule-apps");
-const filter = $("#app-filter");
+const picker = createPicker(form.querySelector(".picker"));
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /** What the form starts out with when it isn't for a schedule that exists. */
@@ -30,8 +31,22 @@ const NEW = {
 let draft = null;
 /** Called after the form has opened or closed. */
 let onChange;
+/** Counts a preview down. */
+let countdown;
 
-export const isEditing = () => draft !== null;
+/** The form, for the popover to show and to step out of. */
+export const scheduleForm = {
+  element: form,
+  isOpen: () => draft !== null,
+  close() {
+    draft = null;
+    onChange();
+    $("#add-schedule").focus();
+  },
+  stepBack() {
+    if (!picker.clearFilter()) scheduleForm.close();
+  },
+};
 
 /**
  * `listApps` returns every app there is, as `{ name, path }`. `confirm` asks a question and resolves
@@ -52,6 +67,11 @@ export function setUpSchedules({ listApps, confirm, redraw, onProblem }) {
     const { id } = button.closest("li").dataset;
     const schedule = config.schedules.find((other) => other.id === id);
     if (button.dataset.action === "edit") return openForm(schedule, listApps());
+    if (button.dataset.action === "preview") {
+      const isPreview = button.closest("li").classList.contains("previewing");
+      invoke("preview_schedule", { id: isPreview ? null : id }).catch(onProblem);
+      return;
+    }
 
     const answer = await confirm({
       question: "Delete this schedule?",
@@ -72,12 +92,6 @@ export function setUpSchedules({ listApps, confirm, redraw, onProblem }) {
 
   fields.start.addEventListener("input", describeTimes);
   fields.end.addEventListener("input", describeTimes);
-  filter.addEventListener("input", filterApps);
-  filter.addEventListener("keydown", (event) => {
-    // It would save the schedule.
-    if (event.key === "Enter") event.preventDefault();
-  });
-  $("#cancel-schedule").addEventListener("click", closeForm);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const schedule = readForm();
@@ -111,6 +125,9 @@ export function renderSchedules(active) {
     ),
   );
   for (const card of cards.children) printTicket(card, card.dataset.id);
+  const preview = active.find(({ preview_until }) => preview_until);
+  clearInterval(countdown);
+  if (preview) countdown = setInterval(() => countDown(preview.preview_until), 200);
   if (focused) {
     const card = [...cards.children].find((other) => other.dataset.id === focused.id);
     (card?.querySelector(`[data-action="${focused.action}"]`) ?? $("#add-schedule")).focus();
@@ -128,7 +145,8 @@ function createCard(schedule, state) {
 
   const count = schedule.apps.length;
   const about = [days, `${count || "no"} ${count === 1 ? "app" : "apps"}`];
-  if (state) about.unshift("Active");
+  const isPreview = Boolean(state?.preview_until);
+  if (state) about.unshift(isPreview ? "Preview" : "Active");
   const waiting = state?.waiting_for ?? [];
   card.querySelector(".running").hidden = !state;
   card.querySelector(".note > :last-child").textContent = waiting.length
@@ -139,9 +157,26 @@ function createCard(schedule, state) {
   const toggle = card.querySelector("[role=switch]");
   toggle.checked = schedule.enabled;
   toggle.setAttribute("aria-label", `${times}, ${days}`);
+  const stub = card.querySelector('[data-action="preview"]');
+  card.classList.toggle("previewing", isPreview);
+  if (isPreview) stub.lastElementChild.textContent = secondsUntil(state.preview_until);
+  stub.title = isPreview ? "Stop the preview" : "Try it out for 30 seconds";
+  stub.setAttribute("aria-label", `${isPreview ? "Stop previewing" : "Preview"} ${times}`);
+  if (state && !isPreview) {
+    // Not `disabled`, which would drop keyboard focus.
+    stub.setAttribute("aria-disabled", "true");
+    stub.title = "It is on right now";
+  }
   card.querySelector('[data-action="edit"]').setAttribute("aria-label", `Edit ${times}`);
   card.querySelector('[data-action="delete"]').setAttribute("aria-label", `Delete ${times}`);
   return card;
+}
+
+const secondsUntil = (time) => Math.max(0, Math.ceil((time - Date.now()) / 1000));
+
+function countDown(until) {
+  const stub = cards.querySelector(".previewing [data-action=preview] span");
+  if (stub) stub.textContent = secondsUntil(until);
 }
 
 /** Names days the short way, with the week starting on Monday: "Mon–Fri", or "Tue, Thu". */
@@ -159,8 +194,6 @@ function nameDays(days) {
     .join(", ");
 }
 
-const nameOfApp = (path) => path.slice(path.lastIndexOf("/") + 1).replace(/\.app$/, "");
-
 function nameSome([first, ...others]) {
   return others.length ? `${first} and ${others.length} more` : first;
 }
@@ -177,60 +210,13 @@ function openForm(schedule, apps) {
   for (const day of fields.day) day.checked = draft.days.includes(Number(day.value));
   fields.mask.value = draft.override_mask ?? "";
   fields.decoy.value = draft.override_decoy ?? "";
-  filter.value = "";
-
-  // The chosen ones come first, so that they can be found again. Some may not be installed any more.
-  const isChosen = (app) => draft.apps.includes(app.path);
-  const gone = draft.apps
-    .filter((path) => !apps.some((app) => app.path === path))
-    .map((path) => ({ name: nameOfApp(path), path }));
-  const sorted = [...apps, ...gone].sort(
-    (one, other) => isChosen(other) - isChosen(one) || one.name.localeCompare(other.name),
-  );
-  board.replaceChildren(...sorted.map((app) => createChoice(app, isChosen(app))));
-  board.scrollTop = 0;
+  picker.fill(apps, draft.apps);
   describeTimes();
-  filterApps();
   form.closest("main").scrollTop = 0;
   for (const ticket of document.querySelectorAll("#days, .form-actions")) {
     printTicket(ticket, "Schedule");
   }
   fields.start.focus();
-}
-
-export function closeForm() {
-  draft = null;
-  onChange();
-  $("#add-schedule").focus();
-}
-
-/** Clears the filter if there is one, and closes the form otherwise. */
-export function stepBack() {
-  if (!filter.value) return closeForm();
-  filter.value = "";
-  filterApps();
-}
-
-function createChoice(app, isChosen) {
-  const row = $("#choice-row").content.firstElementChild.cloneNode(true);
-  const box = row.querySelector("input");
-  box.value = app.path;
-  box.checked = isChosen;
-  box.setAttribute("aria-label", app.name);
-  row.title = app.path;
-  const [name, action] = row.querySelectorAll(".flaps");
-  setFlaps(name, app.name, 23);
-  setFlaps(action, "Hide", 4);
-  return row;
-}
-
-function filterApps() {
-  const query = filter.value.trim().toLocaleLowerCase();
-  for (const row of board.children) {
-    const name = row.querySelector("input").getAttribute("aria-label");
-    row.hidden = !name.toLocaleLowerCase().includes(query);
-  }
-  board.scrollTop = 0;
 }
 
 /** Points out when the end isn't on the day it starts. */
@@ -241,17 +227,18 @@ function describeTimes() {
 }
 
 function readForm() {
-  const chosen = (boxes) => Array.from(boxes).filter((box) => box.checked);
   const decoy = fields.decoy.value;
   // The menu bar icon's menu may have switched it since the form opened.
   const { enabled } = config.schedules.find((other) => other.id === draft.id) ?? draft;
   return {
     id: draft.id,
     enabled,
-    days: chosen(fields.day).map((day) => Number(day.value)),
+    days: Array.from(fields.day)
+      .filter((day) => day.checked)
+      .map((day) => Number(day.value)),
     start_time: fields.start.value,
     end_time: fields.end.value,
-    apps: chosen(board.querySelectorAll("input")).map((box) => box.value),
+    apps: picker.read(),
     override_mask: fields.mask.value || null,
     override_decoy: decoy ? decoy === "true" : null,
   };

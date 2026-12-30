@@ -110,7 +110,10 @@ export function restDecoy() {
   clearInterval(statsTimer);
 }
 
-/** Calls `unlock` for either of the two secret ways out, and `quit` with the name it goes by. */
+/**
+ * Calls `unlock` for either of the two secret ways out, with whether it was the triple-click, and
+ * `quit` with the name it goes by.
+ */
 export function setUpDecoy({ unlock, quit }) {
   setUpNotes({ changed: showStatus });
 
@@ -139,13 +142,13 @@ export function setUpDecoy({ unlock, quit }) {
   $("#decoy-quit").addEventListener("click", () => quit(title.textContent));
 
   decoy.addEventListener("click", (event) => {
-    if (event.detail === 3 && title.contains(event.target)) unlock();
+    if (event.detail === 3 && title.contains(event.target)) unlock(true);
   });
   document.addEventListener("keydown", (event) => {
     if (decoy.hidden) return;
     if (matches(event, config.unlock_shortcut)) {
       event.preventDefault();
-      unlock();
+      unlock(false);
     } else if (event.metaKey && event.key === "z" && isRaisedFor("display")) {
       event.preventDefault();
       undoMove();

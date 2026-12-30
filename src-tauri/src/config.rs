@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 const CONFIG: &str = "config.json";
 /// How long Decoy Mode lasts when it is entered from the menu bar icon.
 const DECOY_BREAK: TimeDelta = TimeDelta::minutes(5);
+/// How long there is no way out after the panic button.
+const PANIC_LOCK: TimeDelta = TimeDelta::seconds(30);
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -55,6 +57,66 @@ impl Default for Shortcut {
             key: "o".into(),
         }
     }
+}
+
+/// A shortcut that works in every app. Those go by the key itself, not by what is printed on it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct GlobalShortcut {
+    #[serde(flatten)]
+    pub keys: Shortcut,
+    /// The key's name in JavaScript, such as `KeyP`.
+    pub code: String,
+}
+
+/// What a press of the panic shortcut does.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct PanicButton {
+    pub enabled: bool,
+    pub shortcut: GlobalShortcut,
+    /// Where the apps to hide are when they aren't hidden.
+    pub apps: Vec<PathBuf>,
+    /// The mask to put on, if it should change.
+    mask: Option<Mask>,
+    /// The mask whose decoy goes up, if that isn't the one for the mask that is on.
+    decoy: Option<Mask>,
+    /// Whether a triple-click on the decoy's title is a way out, besides the unlock shortcut.
+    triple_click: bool,
+}
+
+impl Default for PanicButton {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            shortcut: GlobalShortcut {
+                keys: Shortcut {
+                    meta: true,
+                    shift: false,
+                    alt: true,
+                    ctrl: true,
+                    key: "p".into(),
+                },
+                code: "KeyP".into(),
+            },
+            apps: Vec::new(),
+            mask: None,
+            decoy: None,
+            triple_click: true,
+        }
+    }
+}
+
+/// The time after the panic button was pressed, until the user finds the way out.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Panic {
+    /// Until then there is none.
+    locked_until: NaiveDateTime,
+}
+
+/// Whether something that was to last this long is over. More time left than there was to begin with
+/// means that the clock was set back.
+pub fn is_over(until: NaiveDateTime, length: TimeDelta, now: NaiveDateTime) -> bool {
+    now >= until || until - now > length
 }
 
 /// A time of the week when some apps are offstage by themselves.
@@ -148,6 +210,9 @@ pub struct Config {
     /// When the few minutes of Decoy Mode are over.
     pub decoy_until: Option<NaiveDateTime>,
     pub before_schedule: BeforeSchedule,
+    pub panic_button: PanicButton,
+    /// Saved with the rest, so that quitting Offstage is no way out.
+    pub panicking: Option<Panic>,
 }
 
 /// New values for some of the settings. The popover sends only what the user changed, so that it
@@ -161,6 +226,7 @@ pub struct Changes {
     decoy_notes_formatted: Option<bool>,
     unlock_shortcut: Option<Shortcut>,
     pub schedules: Option<Vec<Schedule>>,
+    pub panic_button: Option<PanicButton>,
 }
 
 impl Config {
@@ -183,12 +249,52 @@ impl Config {
             changes.decoy_notes_formatted,
         );
         set(&mut self.unlock_shortcut, changes.unlock_shortcut);
+        set(&mut self.panic_button, changes.panic_button);
         if let Some(schedules) = changes.schedules {
             if let Some(used) = schedules.iter().find(|new| !self.schedules.contains(new)) {
                 self.recent_schedule = Some(used.id.clone());
             }
             self.schedules = schedules;
         }
+    }
+
+    /// The mask that is on. Panic goes before the user's choice and any schedule's, without changing
+    /// either, so that both still hold afterwards.
+    pub fn mask(&self) -> Mask {
+        let panic = self.panicking.and(self.panic_button.mask);
+        panic.unwrap_or(self.mask_preset)
+    }
+
+    /// Whether the popover opens on a decoy.
+    pub fn is_decoy(&self) -> bool {
+        self.panicking.is_some() || self.decoy_enabled
+    }
+
+    /// Whether the panic button has only just been pressed.
+    pub fn is_locked(&self, now: NaiveDateTime) -> bool {
+        self.panicking
+            .is_some_and(|panic| !is_over(panic.locked_until, PANIC_LOCK, now))
+    }
+
+    /// Starts the panic, unless the button is off or there is one already. Returns whether it did.
+    pub fn start_panic(&mut self, now: NaiveDateTime) -> bool {
+        let starts = self.panic_button.enabled && self.panicking.is_none();
+        if starts {
+            self.panicking = Some(Panic {
+                locked_until: now + PANIC_LOCK,
+            });
+        }
+        starts
+    }
+
+    /// Ends the panic if this is a way out by now. Returns whether it did.
+    pub fn end_panic(&mut self, by_triple_click: bool, now: NaiveDateTime) -> bool {
+        let is_way_out = !by_triple_click || self.panic_button.triple_click;
+        let ends = self.panicking.is_some() && is_way_out && !self.is_locked(now);
+        if ends {
+            self.panicking = None;
+        }
+        ends
     }
 
     /// The schedule used last, or the newest one if that isn't known.
@@ -230,8 +336,7 @@ impl Config {
     /// to run out first. Returns whether anything changed.
     pub fn follow(&mut self, schedules_on: &[Schedule], now: NaiveDateTime) -> bool {
         let before = self.clone();
-        // More time left than there was to begin with means that the clock was set back.
-        let is_over = |until| now >= until || until - now > DECOY_BREAK;
+        let is_over = |until| is_over(until, DECOY_BREAK, now);
         if self.decoy_until.is_some_and(is_over) {
             self.decoy_until = None;
             self.decoy_enabled = false;
@@ -395,6 +500,18 @@ mod tests {
                 "recent_schedule": null,
                 "decoy_until": null,
                 "before_schedule": { "mask_preset": null, "decoy_enabled": null },
+                "panic_button": {
+                    "enabled": false,
+                    "shortcut": {
+                        "meta": true, "shift": false, "alt": true, "ctrl": true, "key": "p",
+                        "code": "KeyP",
+                    },
+                    "apps": [],
+                    "mask": null,
+                    "decoy": null,
+                    "triple_click": true,
+                },
+                "panicking": null,
             })
         );
     }
@@ -559,6 +676,83 @@ mod tests {
         config.follow(&[], later);
         assert!(!config.decoy_enabled);
         assert_eq!(config.before_schedule, BeforeSchedule::default());
+    }
+
+    /// A config whose panic button is on and puts on a mask.
+    fn ready_to_panic() -> Config {
+        Config {
+            panic_button: PanicButton {
+                enabled: true,
+                mask: Some(Mask::Stats),
+                ..PanicButton::default()
+            },
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn there_is_no_way_out_of_a_panic_for_half_a_minute() {
+        let mut config = ready_to_panic();
+        assert!(config.start_panic(on(1, "12:00:00")));
+        assert_eq!((config.mask(), config.is_decoy()), (Mask::Stats, true));
+
+        // A second press doesn't start it over.
+        assert!(!config.start_panic(on(1, "12:00:20")));
+        for by_triple_click in [true, false] {
+            assert!(!config.end_panic(by_triple_click, on(1, "12:00:29")));
+        }
+        assert!(config.is_decoy());
+
+        for by_triple_click in [true, false] {
+            let mut config = config.clone();
+            assert!(config.end_panic(by_triple_click, on(1, "12:00:30")));
+            assert_eq!(config, ready_to_panic(), "something else changed");
+            assert_eq!((config.mask(), config.is_decoy()), (Mask::Default, false));
+        }
+
+        // Nor does it take hours if the clock is set back.
+        assert!(config.end_panic(false, on(1, "11:00:00")));
+    }
+
+    #[test]
+    fn a_triple_click_is_only_a_way_out_if_the_user_wants_it() {
+        let mut config = ready_to_panic();
+        config.panic_button.triple_click = false;
+        config.start_panic(on(1, "12:00:00"));
+        assert!(!config.end_panic(true, on(1, "13:00:00")));
+        assert!(config.end_panic(false, on(1, "13:00:00")));
+    }
+
+    #[test]
+    fn a_panic_button_that_is_off_does_nothing() {
+        let mut config = Config::default();
+        assert!(!config.start_panic(on(1, "12:00:00")));
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn a_panic_outlasts_what_schedules_do_in_the_meantime() {
+        let mut config = ready_to_panic();
+        config.follow(&[school()], on(1, "14:59:00"));
+        assert_eq!(config.mask(), Mask::Clip);
+        config.start_panic(on(1, "14:59:50"));
+        assert_eq!(config.mask(), Mask::Stats);
+
+        // The schedule ends, and takes its mask and decoy with it, but the panic goes on.
+        config.follow(&[], on(1, "15:00:00"));
+        assert_eq!((config.mask(), config.is_decoy()), (Mask::Stats, true));
+        config.end_panic(false, on(1, "15:01:00"));
+        assert_eq!(config, ready_to_panic());
+    }
+
+    #[test]
+    fn a_panic_goes_on_after_a_restart() {
+        in_vault("panic", |vault| {
+            let mut config = ready_to_panic();
+            config.start_panic(on(1, "12:00:00"));
+            config.save(vault).unwrap();
+            assert_eq!(Config::load(vault), config);
+        });
     }
 
     #[test]

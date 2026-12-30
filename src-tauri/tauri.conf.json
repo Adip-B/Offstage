@@ -31,6 +31,7 @@
     "active": true,
     "targets": ["app"],
     "category": "Utility",
+    "copyright": "© 2026 Adip B",
     "icon": ["icons/icon.icns", "icons/icon.png"],
     "macOS": {
       "minimumSystemVersion": "13.1",

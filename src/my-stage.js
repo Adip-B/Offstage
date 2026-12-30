@@ -1,7 +1,8 @@
-// The My Stage tab: the theme, the menu bar icon and Decoy Mode. Its schedules are in schedules.js.
+// The My Stage tab: the theme, the menu bar icon and Decoy Mode. The panic button is in panic.js, and
+// the schedules are in schedules.js.
 
 import { changeConfig, config } from "./config.js";
-import { nameOf, setUpRecorder } from "./shortcut.js";
+import { isSame, nameOf, setUpRecorder } from "./shortcut.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -37,6 +38,7 @@ export function setUpMyStage(onProblem) {
     document.querySelector("#shortcut"),
     () => config.unlock_shortcut,
     (shortcut) => {
+      if (isSame(shortcut, config.panic_button.shortcut)) return "Is for panic";
       changeConfig({ unlock_shortcut: shortcut }).catch(onProblem);
       showSettings();
     },

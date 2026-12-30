@@ -9,9 +9,9 @@
   </head>
   <body>
     <!--
-      Icons, drawn with <use>. Apart from the ticket itself, all are 24 units square and made of
-      straight lines, with square ends and cut corners. The .icon class does the rest, and they take
-      the colour of the text.
+      Icons, drawn with <use>. Those for buttons are 24 units square and made of straight lines, with
+      square ends and cut corners. The .icon class does the rest, and they take the colour of the
+      text. The ones for the menu bar are solid, and cut and perforated like a ticket.
     -->
     <svg hidden>
       <symbol id="ticket" viewBox="0 0 22 22">
@@ -40,6 +40,10 @@
       <symbol id="info" viewBox="0 0 24 24">
         <path d="M8 2h8l6 6v8l-6 6H8l-6-6V8Z" />
         <path d="M12 11.5V17M12 7.5h.01" />
+      </symbol>
+      <symbol id="copyright" viewBox="0 0 24 24">
+        <path d="M8 2h8l6 6v8l-6 6H8l-6-6V8Z" />
+        <path d="M15.5 9.5l-2-2h-3l-2 2v5l2 2h3l2-2" />
       </symbol>
 
       <!-- What a button does -->
@@ -79,25 +83,46 @@
         <path d="M7 5 3 9v7l5 5h8l5-5V9l-4-4" />
       </symbol>
 
-      <!-- What the menu bar icon can look like, besides the ticket. icons/masks has the same drawings as pictures. -->
+      <!-- What the menu bar icon can look like, besides the ticket. icons/masks has the same drawings as pictures, apart from the ghost, which is empty there. -->
       <symbol id="mask-display" viewBox="0 0 24 24">
-        <path d="M10 6h4l4 4v4l-4 4h-4l-4-4v-4Z" />
-        <path d="M12 6v12M13.5 7v10M15 8.5v7M16.5 10v4" />
-        <path d="M12 2v1M12 21v1M2 12h1M21 12h1M4.5 4.5l.7.7M19.5 4.5l-.7.7M4.5 19.5l.7-.7M19.5 19.5l-.7-.7" />
+        <path
+          fill="currentColor"
+          fill-rule="evenodd"
+          stroke="none"
+          d="M3.6 1.8H15.8A1.6 1.6 0 0 0 19 1.8H20.4A2.4 2.4 0 0 0 22.8 4.2V15A2.4 2.4 0 0 0 20.4 17.4H19A1.6 1.6 0 0 0 15.8 17.4H3.6A2.4 2.4 0 0 0 1.2 15V4.2A2.4 2.4 0 0 0 3.6 1.8ZM16.8 4.2h1.2v2.4h-1.2ZM16.8 8.4h1.2v2.4h-1.2ZM16.8 12.6h1.2v2.4h-1.2ZM7.8 7.2L10.2 7.2L11.4 8.4L11.4 10.8L10.2 12L7.8 12L6.6 10.8L6.6 8.4ZM8.4 4.5h1.2v1.7h-1.2ZM8.4 13h1.2v1.7h-1.2ZM3.9 9h1.7v1.2h-1.7ZM12.4 9h1.7v1.2h-1.7ZM6.84 6.59L5.99 7.44L4.93 6.38L5.78 5.53ZM6.84 12.61L5.99 11.76L4.93 12.82L5.78 13.67ZM11.16 6.59L12.01 7.44L13.07 6.38L12.22 5.53ZM11.16 12.61L12.01 11.76L13.07 12.82L12.22 13.67ZM10.2 18.6h3.6v1.8h-3.6ZM7.2 20.4h9.6v1.8h-9.6Z"
+        />
       </symbol>
       <symbol id="mask-awake" viewBox="0 0 24 24">
-        <path d="M3 9h13v8l-3 3H6l-3-3Z" />
-        <path d="M16 11h5v5h-5M7 3v3M12 3v3" />
+        <path
+          fill="currentColor"
+          fill-rule="evenodd"
+          stroke="none"
+          d="M2.4 8.4H17.4V10.2H22.2V16.8H17.4V19.2A2.4 2.4 0 0 0 15 21.6H4.8A2.4 2.4 0 0 0 2.4 19.2ZM17.4 12H20.4V15H17.4ZM5.1 2.4h1.8v3.6h-1.8ZM9 2.4h1.8v3.6h-1.8ZM12.9 2.4h1.8v3.6h-1.8ZM4.8 16.8h2.4v1.2h-2.4ZM8.7 16.8h2.4v1.2h-2.4ZM12.6 16.8h2.4v1.2h-2.4Z"
+        />
       </symbol>
       <symbol id="mask-clip" viewBox="0 0 24 24">
-        <path d="M9 4H5v17h14V4h-4" />
-        <path d="M9 2h6v4H9ZM9 11h6M9 15h3" />
+        <path
+          fill="currentColor"
+          fill-rule="evenodd"
+          stroke="none"
+          d="M6.6 3.6H8.4V6.6H15.6V3.6H17.4A2.4 2.4 0 0 0 19.8 6V15.8A1.6 1.6 0 0 0 19.8 19V19.8A2.4 2.4 0 0 0 17.4 22.2H6.6A2.4 2.4 0 0 0 4.2 19.8V19A1.6 1.6 0 0 0 4.2 15.8V6A2.4 2.4 0 0 0 6.6 3.6ZM6.6 16.8h2.4v1.2h-2.4ZM10.8 16.8h2.4v1.2h-2.4ZM15 16.8h2.4v1.2h-2.4ZM10.8 1.2H13.2L14.4 2.4V5.4H9.6V2.4ZM7.8 9h8.4v1.2h-8.4ZM7.8 12h5.4v1.2h-5.4Z"
+        />
       </symbol>
       <symbol id="mask-stats" viewBox="0 0 24 24">
-        <path d="M3 14h4v7H3ZM10 4h4v17h-4ZM17 9h4v12h-4Z" />
+        <path
+          fill="currentColor"
+          fill-rule="evenodd"
+          stroke="none"
+          d="M3.6 3.6H15.8A1.6 1.6 0 0 0 19 3.6H20.4A2.4 2.4 0 0 0 22.8 6V18A2.4 2.4 0 0 0 20.4 20.4H19A1.6 1.6 0 0 0 15.8 20.4H3.6A2.4 2.4 0 0 0 1.2 18V6A2.4 2.4 0 0 0 3.6 3.6ZM4.2 12.6h2.4v4.2h-2.4ZM7.8 7.8h2.4v9h-2.4ZM11.4 10.2h2.4v6.6h-2.4ZM16.8 6h1.2v2.4h-1.2ZM16.8 10.8h1.2v2.4h-1.2ZM16.8 15.6h1.2v2.4h-1.2Z"
+        />
       </symbol>
       <symbol id="mask-ghost" viewBox="0 0 24 24">
-        <path d="M2 9V6h3M9 6h2M15 6h2M19 6h3v3M22 15v3h-3M17 18h-2M11 18H9M5 18H2v-3" />
+        <path
+          fill="currentColor"
+          fill-rule="evenodd"
+          stroke="none"
+          d="M6.6 2.4H17.4A2.4 2.4 0 0 0 19.8 4.8V21.6H16.2A1.6 1.6 0 0 0 13 21.6H11A1.6 1.6 0 0 0 7.8 21.6H4.2V4.8A2.4 2.4 0 0 0 6.6 2.4ZM8.4 8.4h2.4v3h-2.4ZM13.2 8.4h2.4v3h-2.4Z"
+        />
       </symbol>
     </svg>
 
@@ -237,7 +262,7 @@
             </div>
             <p class="hint" id="mask-hint"></p>
           </fieldset>
-          <div class="decoy-mode">
+          <div class="feature">
             <div class="card" data-stock="cream" data-torn="bottom">
               <canvas aria-hidden="true"></canvas>
               <label>
@@ -255,6 +280,28 @@
             <button type="button" class="stub" id="test-decoy" data-stock="orange" data-torn="top">
               <canvas aria-hidden="true"></canvas>Test Decoy
             </button>
+          </div>
+          <div>
+            <div class="feature">
+              <div class="card" data-stock="cream" data-torn="bottom">
+                <canvas aria-hidden="true"></canvas>
+                <label>
+                  <span class="name">Panic Button</span>
+                  <input type="checkbox" role="switch" id="panic-button" aria-describedby="panic-note" />
+                </label>
+                <p id="panic-note"></p>
+                <div class="shortcut">
+                  <span id="panic-label">Panic shortcut</span>
+                  <button type="button" id="panic-shortcut" aria-labelledby="panic-label panic-shortcut">
+                    <svg class="icon" aria-hidden="true"><use href="#keys" /></svg><span></span>
+                  </button>
+                </div>
+              </div>
+              <button type="button" class="stub" id="set-up-panic" data-stock="orange" data-torn="top">
+                <canvas aria-hidden="true"></canvas>Set Up
+              </button>
+            </div>
+            <p class="hint" id="panic-hint" role="status"></p>
           </div>
           <section aria-labelledby="schedules-title">
             <h2 id="schedules-title">Schedules</h2>
@@ -318,21 +365,8 @@
               </label>
             </div>
           </fieldset>
-          <fieldset>
+          <fieldset class="picker">
             <legend>Apps to hide</legend>
-            <label class="search">
-              <svg class="icon" aria-hidden="true"><use href="#search" /></svg>
-              <input
-                type="search"
-                id="app-filter"
-                placeholder="Search"
-                aria-label="Search apps to hide"
-                autocomplete="off"
-                autocorrect="off"
-                spellcheck="false"
-              />
-            </label>
-            <div class="board" id="schedule-apps"></div>
           </fieldset>
           <div class="pair">
             <label>
@@ -363,20 +397,67 @@
             </label>
           </div>
         </form>
+
+        <form id="panic-form" hidden>
+          <h2>Panic Button</h2>
+          <div>
+            <fieldset class="picker">
+              <legend>Apps to hide</legend>
+            </fieldset>
+            <p class="hint">Open ones vanish at once and are asked to quit.</p>
+          </div>
+          <div class="pair">
+            <label>
+              Menu Bar Mask
+              <span class="field">
+                <select name="mask">
+                  <option value="">No change</option>
+                  <option value="default">Default</option>
+                  <option value="display">Display</option>
+                  <option value="awake">Awake</option>
+                  <option value="clip">Clip</option>
+                  <option value="stats">Stats</option>
+                  <option value="ghost">Ghost</option>
+                </select>
+                <svg class="icon" aria-hidden="true"><use href="#open" /></svg>
+              </span>
+            </label>
+            <label>
+              Decoy
+              <span class="field">
+                <select name="decoy">
+                  <option value="">Match the mask</option>
+                  <option value="display">Display</option>
+                  <option value="awake">Awake</option>
+                  <option value="clip">Clip</option>
+                  <option value="stats">Stats</option>
+                </select>
+                <svg class="icon" aria-hidden="true"><use href="#open" /></svg>
+              </span>
+            </label>
+          </div>
+          <div>
+            <label class="option">
+              Triple-click header to unlock
+              <input type="checkbox" role="switch" name="triple" aria-describedby="panic-way-out" />
+            </label>
+            <p class="hint" id="panic-way-out" role="status"></p>
+          </div>
+        </form>
       </main>
 
-      <!-- Takes the place of the footer while the form is open. -->
+      <!-- Takes the place of the footer while a form is open. -->
       <div class="form-actions" hidden>
         <button
           type="button"
           class="stub"
-          id="cancel-schedule"
+          id="cancel-form"
           data-stock="cream"
           data-torn="right"
         >
           <canvas aria-hidden="true"></canvas>Cancel
         </button>
-        <button class="stub" form="schedule-form" data-stock="orange" data-torn="left">
+        <button class="stub" id="save-form" data-stock="orange" data-torn="left">
           <canvas aria-hidden="true"></canvas>Save
         </button>
       </div>
@@ -394,6 +475,15 @@
           title="About Offstage"
         >
           <svg class="icon" aria-hidden="true"><use href="#info" /></svg>
+        </button>
+        <button
+          type="button"
+          class="icon-button"
+          id="open-copyright"
+          aria-label="Copyright"
+          title="© 2026 Adip B"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#copyright" /></svg>
         </button>
         <button
           type="button"
@@ -633,6 +723,7 @@
               utilitarian decoys so the free internet stays free, and strictly off the record.
             </li>
           </ul>
+          <p class="copyright">© 2026 Adip B. Released under the MIT License.</p>
         </div>
         <p class="credit">Crafted Offstage by Adip B</p>
         <div class="colophon">
@@ -665,10 +756,10 @@
       </li>
     </template>
 
-    <!-- A schedule. Its ticket is cream while it is on. -->
+    <!-- A schedule. Its ticket is cream while it is on, and its stub tries it out. -->
     <template id="schedule-row">
-      <li>
-        <div class="card">
+      <li class="ticket">
+        <div class="card" data-torn="right">
           <canvas aria-hidden="true"></canvas>
           <span class="name"></span>
           <input type="checkbox" role="switch" data-action="toggle" />
@@ -684,10 +775,30 @@
             <svg class="icon" aria-hidden="true"><use href="#delete" /></svg>
           </button>
         </div>
+        <button type="button" class="stub" data-action="preview" data-stock="orange" data-torn="left">
+          <canvas aria-hidden="true"></canvas>
+          <span>Preview</span>
+        </button>
       </li>
     </template>
 
-    <!-- An app that a schedule can hide. -->
+    <!-- The part of a form where the user ticks off apps. -->
+    <template id="picker">
+      <label class="search">
+        <svg class="icon" aria-hidden="true"><use href="#search" /></svg>
+        <input
+          type="search"
+          placeholder="Search"
+          aria-label="Search apps to hide"
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
+        />
+      </label>
+      <div class="board"></div>
+    </template>
+
+    <!-- An app that a schedule or the panic button can hide. -->
     <template id="choice-row">
       <label class="line">
         <input type="checkbox" />
